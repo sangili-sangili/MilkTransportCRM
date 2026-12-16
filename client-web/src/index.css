@@ -1,0 +1,91 @@
+@import "tailwindcss";
+
+:root {
+  /* Morning Pasture Nature Palette */
+  --color-pasture-50: #f4f8f4;
+  --color-pasture-100: #e3efe4;
+  --color-pasture-200: #c7dfc9;
+  --color-pasture-300: #9bc59f;
+  --color-pasture-400: #68a46e;
+  --color-pasture-500: #42834a;
+  --color-pasture-600: #2f6937;
+  --color-pasture-700: #26532d;
+  --color-pasture-800: #204326;
+  --color-pasture-900: #1b3720;
+
+  --color-cream-50: #fdfcf7;
+  --color-cream-100: #f9f6ea;
+  --color-cream-200: #f1ead2;
+  --color-amber-500: #c88a2b;
+  --color-amber-600: #a86f1c;
+  --color-soil-700: #4a3f35;
+  --color-soil-900: #2c241d;
+
+  /* Semantic Surface Tokens (matching MilkTransportCRM Design System) */
+  --bg-app: #fbf8f1;
+  --bg-surface: #ffffff;
+  --bg-surface-muted: #f4f1e8;
+  --bg-sidebar: #184332;
+  --bg-sidebar-hover: #245742;
+  --text-primary: #14281f;
+  --text-secondary: #4e6358;
+  --text-muted: #7a8d83;
+  --border-subtle: #e5e0d5;
+  --accent-primary: #2d6a4f;
+  --accent-secondary: #52b788;
+  --accent-warm: #d97736;
+}
+
+.dark {
+  --bg-app: #0f1a15;
+  --bg-surface: #16241d;
+  --bg-surface-muted: #1c2e25;
+  --bg-sidebar: #0d241b;
+  --bg-sidebar-hover: #173a2c;
+  --text-primary: #eef4ee;
+  --text-secondary: #a8b9aa;
+  --text-muted: #768878;
+  --border-subtle: #263b31;
+  --accent-primary: #52b788;
+  --accent-secondary: #68c99a;
+  --accent-warm: #e5894b;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    overflow: hidden;
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: 'Plus Jakarta Sans', 'Inter', sans-serif;
+  }
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-subtle);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
