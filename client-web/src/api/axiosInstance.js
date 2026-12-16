@@ -87,6 +87,21 @@ axiosInstance.interceptors.response.use(
       }
     }
 
+    const reqUrl = originalRequest?.url || '';
+    const isSilentCheck = reqUrl.includes('/auth/me') || originalRequest?.silentToast;
+    if (!isSilentCheck) {
+      const apiMsg =
+        error.response?.data?.message ||
+        (error.response?.status >= 500
+          ? 'Server error occurred. Please check backend connection.'
+          : error.message || 'Request failed');
+      window.dispatchEvent(
+        new CustomEvent('api:toast', {
+          detail: { type: 'error', title: 'Request Error', message: apiMsg },
+        })
+      );
+    }
+
     return Promise.reject(error);
   }
 );

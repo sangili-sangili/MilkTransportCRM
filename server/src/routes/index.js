@@ -9,6 +9,9 @@ const paymentRoutes = require('./paymentRoutes');
 const accountRoutes = require('./accountRoutes');
 const reportRoutes = require('./reportRoutes');
 const settingsRoutes = require('./settingsRoutes');
+const routeRoutes = require('./routeRoutes');
+const auditRoutes = require('./auditRoutes');
+const mobileRoutes = require('./mobileRoutes');
 
 const router = express.Router();
 
@@ -30,5 +33,8 @@ router.use('/payments', paymentRoutes);
 router.use('/accounts', accountRoutes);
 router.use('/reports', reportRoutes);
 router.use('/settings', settingsRoutes);
+router.use('/routes', routeRoutes);
+router.use('/audit-logs', auditRoutes);
+router.use('/mobile', mobileRoutes);
 
 module.exports = router;

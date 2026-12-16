@@ -26,4 +26,28 @@ const getShrinkage = asyncHandler(async (req, res) => {
   res.status(200).json(data);
 });
 
-module.exports = { getProcurement, createProcurement, getSales, createSale, getShrinkage };
+const reconcileShrinkage = asyncHandler(async (req, res) => {
+  const data = await milkReportService.reconcileShrinkage(req.body || {}, req.user.id);
+  res.status(200).json(data);
+});
+
+const getDispatchBalance = asyncHandler(async (req, res) => {
+  const data = await milkReportService.getDispatchBalance(req.query);
+  res.status(200).json(data);
+});
+
+const dispatchMainFactory = asyncHandler(async (req, res) => {
+  const data = await milkReportService.dispatchBalanceToMainFactory(req.body || {}, req.user.id);
+  res.status(201).json(data);
+});
+
+module.exports = {
+  getProcurement,
+  createProcurement,
+  getSales,
+  createSale,
+  getShrinkage,
+  reconcileShrinkage,
+  getDispatchBalance,
+  dispatchMainFactory,
+};

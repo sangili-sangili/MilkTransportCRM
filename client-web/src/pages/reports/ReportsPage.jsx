@@ -7,9 +7,11 @@ import { exportToExcel, formatCompactCurrency, formatLiters } from '../../utils'
 
 export function ReportsPage() {
   const [analytics, setAnalytics] = useState(null);
+  const [agingDues, setAgingDues] = useState([]);
 
   useEffect(() => {
     reportService.getAnalytics().then(setAnalytics);
+    reportService.getAgingDues().then((rows) => setAgingDues(rows || [])).catch(() => {});
   }, []);
 
   if (!analytics) {
@@ -31,6 +33,16 @@ export function ReportsPage() {
         </Badge>
       ),
     },
+  ];
+
+  const agingColumns = [
+    { key: 'customerName', header: 'Buyer / Factory' },
+    { key: 'buyerType', header: 'Channel', render: (r) => <Badge tone={r.buyerType === 'Factory' ? 'pasture' : 'info'}>{r.buyerType}</Badge> },
+    { key: 'days0to7', header: '0–7 Days', align: 'right', render: (r) => formatCompactCurrency(r.days0to7) },
+    { key: 'days8to15', header: '8–15 Days', align: 'right', render: (r) => formatCompactCurrency(r.days8to15) },
+    { key: 'days16to30', header: '16–30 Days', align: 'right', render: (r) => formatCompactCurrency(r.days16to30) },
+    { key: 'days30Plus', header: '30+ Days', align: 'right', render: (r) => <span className={r.days30Plus > 0 ? 'text-rose-600 font-bold' : ''}>{formatCompactCurrency(r.days30Plus)}</span> },
+    { key: 'totalOutstanding', header: 'Total Receivable', align: 'right', render: (r) => <strong>{formatCompactCurrency(r.totalOutstanding)}</strong> },
   ];
 
   return (
@@ -86,6 +98,11 @@ export function ReportsPage() {
       <section className="space-y-3">
         <h2 className="text-base font-bold text-[var(--text-primary)]">Route-wise Transit Shrinkage Audit</h2>
         <DataTable columns={shrinkageColumns} data={analytics.shrinkageByRoute} storageKey="mtcrm_reports_shrinkage" searchable={false} />
+      </section>
+
+      <section className="space-y-3">
+        <h2 className="text-base font-bold text-[var(--text-primary)]">Customer &amp; Factory Aging Dues</h2>
+        <DataTable columns={agingColumns} data={agingDues} storageKey="mtcrm_reports_aging" searchable={false} />
       </section>
     </div>
   );

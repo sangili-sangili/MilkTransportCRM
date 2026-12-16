@@ -26,6 +26,11 @@ const getStaffPayroll = asyncHandler(async (_req, res) => {
   res.status(200).json(data);
 });
 
+const generateStaffPayroll = asyncHandler(async (req, res) => {
+  const result = await accountService.generateStaffPayroll(req.body || {}, req.user.id);
+  res.status(201).json(result);
+});
+
 const payStaffSalary = asyncHandler(async (req, res) => {
   const result = await accountService.payStaffSalary(req.params.id, req.body || {}, req.user.id);
   res.status(200).json(result);
@@ -61,6 +66,7 @@ module.exports = {
   getFeedInventory,
   getRecentFeedDisbursed,
   getStaffPayroll,
+  generateStaffPayroll,
   payStaffSalary,
   getLoanFeedAccounts,
   updateCycleDeduction,

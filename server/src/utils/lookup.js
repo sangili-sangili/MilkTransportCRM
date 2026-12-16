@@ -23,6 +23,72 @@ async function resolveByIdOrCode(Model, idOrCode, codeField, options = {}) {
 }
 
 /**
+ * Resolves a ClientProfile by numeric id, clientCode/farmerCode, or linked User name.
+ */
+async function resolveClient({ ClientProfile, User }, { clientId, clientCode, clientName }, options = {}) {
+  const candidates = [clientId, clientCode].map((v) => String(v || '').trim()).filter(Boolean);
+
+  for (const val of candidates) {
+    const isNum = /^\d+$/.test(val);
+    const found = await ClientProfile.findOne({
+      where: isNum
+        ? { [Op.or]: [{ id: Number(val) }, { clientCode: val }] }
+        : { [Op.or]: [{ clientCode: val }, { farmerCode: val }] },
+      include: [{ model: User, as: 'user' }],
+      ...options,
+    });
+    if (found) return found;
+  }
+
+  const rawName = String(clientName || clientId || '').trim();
+  if (rawName) {
+    const cleanName = rawName.replace(/\s*\([^)]*\)\s*$/, '').trim();
+    const byName = await ClientProfile.findOne({
+      include: [
+        {
+          model: User,
+          as: 'user',
+          where: { name: { [Op.like]: `%${cleanName}%` } },
+        },
+      ],
+      ...options,
+    });
+    if (byName) return byName;
+  }
+
+  throw ApiError.notFound(`Client not found for "${rawName || candidates.join(', ')}"`);
+}
+
+/**
+ * Resolves a Customer/Factory by numeric id, customerCode, or name.
+ */
+async function resolveCustomer(Customer, { customerId, customerCode, buyerName }, options = {}) {
+  const candidates = [customerId, customerCode].map((v) => String(v || '').trim()).filter(Boolean);
+
+  for (const val of candidates) {
+    const isNum = /^\d+$/.test(val);
+    const found = await Customer.findOne({
+      where: isNum
+        ? { [Op.or]: [{ id: Number(val) }, { customerCode: val }] }
+        : { customerCode: val },
+      ...options,
+    });
+    if (found) return found;
+  }
+
+  const name = String(buyerName || customerId || '').trim();
+  if (name) {
+    const byName = await Customer.findOne({
+      where: { name: { [Op.like]: `%${name}%` } },
+      ...options,
+    });
+    if (byName) return byName;
+  }
+
+  throw ApiError.notFound(`Customer/Factory not found for "${name || candidates.join(', ')}"`);
+}
+
+/**
  * Generates a unique prefixed code using timestamp + random suffix to prevent collisions.
  */
 function generateCode(prefix) {
@@ -31,4 +97,4 @@ function generateCode(prefix) {
   return `${prefix}-${stamp}${rand}`;
 }
 
-module.exports = { resolveByIdOrCode, generateCode };
+module.exports = { resolveByIdOrCode, resolveClient, resolveCustomer, generateCode };

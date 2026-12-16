@@ -2,7 +2,8 @@ const bcrypt = require('bcryptjs');
 const { Op } = require('sequelize');
 const ApiError = require('../utils/ApiError');
 const { generateCode, resolveByIdOrCode } = require('../utils/lookup');
-const { getInitials, toNumber } = require('../utils/formatters');
+const { getInitials, toNumber, roundMoney, todayISO } = require('../utils/formatters');
+const { recordAudit } = require('./auditService');
 const {
   sequelize,
   User,
@@ -11,6 +12,8 @@ const {
   StaffProfile,
   ClientProfile,
   Customer,
+  CustomerPayment,
+  LedgerTransaction,
   MilkProcurementLog,
   MilkSalesLog,
 } = require('../models');
@@ -98,6 +101,7 @@ function serializeCustomer(customer) {
     dbId: customer.id,
     name: customer.name,
     type: customer.buyerType === 'FACTORY' ? 'Factory' : 'Retail Customer',
+    isMainFactory: Boolean(customer.isMainFactory),
     phone: customer.phone || '',
     dailyCommitmentL: toNumber(customer.dailyCommitmentL),
     factoryRatePerLiter: customer.factoryRatePerLiter !== null ? toNumber(customer.factoryRatePerLiter) : null,
@@ -186,8 +190,42 @@ async function listByGroup() {
   };
 }
 
+async function ensureUniqueContact({ email, phone, excludeUserId = null, transaction }) {
+  const cleanEmail = email ? String(email).trim().toLowerCase() : null;
+  const cleanPhone = phone ? String(phone).replace(/\D/g, '').slice(0, 10) : null;
+
+  if (cleanEmail) {
+    const emailWhere = excludeUserId
+      ? { email: cleanEmail, id: { [Op.ne]: excludeUserId } }
+      : { email: cleanEmail };
+    const existingEmail = await User.findOne({ where: emailWhere, transaction });
+    if (existingEmail) {
+      throw ApiError.conflict(`Email "${cleanEmail}" is already registered`);
+    }
+  }
+
+  if (cleanPhone) {
+    const spacedPhone = `${cleanPhone.slice(0, 5)} ${cleanPhone.slice(5)}`;
+    const phoneMatch = { [Op.in]: [cleanPhone, spacedPhone] };
+    const phoneWhere = excludeUserId
+      ? { phone: phoneMatch, id: { [Op.ne]: excludeUserId } }
+      : { phone: phoneMatch };
+    const existingPhone = await User.findOne({ where: phoneWhere, transaction });
+    if (existingPhone) {
+      throw ApiError.conflict(`Phone number "${cleanPhone}" is already registered`);
+    }
+  }
+
+  return { cleanEmail, cleanPhone };
+}
+
 async function createStaff(payload, transaction) {
   const staffCode = payload.id || generateCode('ST');
+  const { cleanEmail, cleanPhone } = await ensureUniqueContact({
+    email: payload.email,
+    phone: payload.phone,
+    transaction,
+  });
   const role = ['ADMIN', 'SUB_ADMIN', 'STAFF'].includes(payload.role) ? payload.role : 'STAFF';
   const rbacRole =
     role === 'ADMIN' || role === 'SUB_ADMIN'
@@ -199,8 +237,8 @@ async function createStaff(payload, transaction) {
     {
       userCode: staffCode,
       name: payload.name,
-      email: payload.email || null,
-      phone: payload.phone,
+      email: cleanEmail,
+      phone: cleanPhone || payload.phone,
       passwordHash,
       role,
       rbacRoleId: rbacRole?.id || null,
@@ -238,14 +276,19 @@ async function createStaff(payload, transaction) {
 
 async function createClient(payload, transaction) {
   const clientCode = payload.id || generateCode('CL');
+  const { cleanEmail, cleanPhone } = await ensureUniqueContact({
+    email: payload.email,
+    phone: payload.phone,
+    transaction,
+  });
   const passwordHash = await bcrypt.hash(payload.password || 'Client@123', 10);
 
   const user = await User.create(
     {
       userCode: clientCode,
       name: payload.name,
-      email: payload.email || null,
-      phone: payload.phone,
+      email: cleanEmail,
+      phone: cleanPhone || payload.phone,
       passwordHash,
       role: 'CLIENT',
       rbacRoleId: null,
@@ -307,11 +350,26 @@ async function createUser(group, payload) {
 
     const customerCode = payload.id || generateCode('CU');
     const buyerType = payload.type === 'Factory' ? 'FACTORY' : 'RETAIL_CUSTOMER';
+    const isMainFactory = buyerType === 'FACTORY' ? Boolean(payload.isMainFactory) : false;
+
+    if (isMainFactory) {
+      const existingMain = await Customer.findOne({
+        where: { buyerType: 'FACTORY', isMainFactory: true },
+        transaction,
+      });
+      if (existingMain) {
+        throw ApiError.conflict(
+          `Main Factory is already set to "${existingMain.name}" (${existingMain.customerCode}). Only one Main Factory is allowed — uncheck it there first.`
+        );
+      }
+    }
+
     const customer = await Customer.create(
       {
         customerCode,
         name: payload.name,
         buyerType,
+        isMainFactory,
         phone: payload.phone || null,
         dailyCommitmentL: toNumber(payload.dailyCommitmentL, 0),
         factoryRatePerLiter:
@@ -374,11 +432,18 @@ async function updateUser(group, idOrCode, payload) {
           ? await RbacRole.findOne({ where: { name: nextRole }, transaction })
           : null;
 
+      const { cleanEmail, cleanPhone } = await ensureUniqueContact({
+        email: payload.email !== undefined ? payload.email : profile.user.email,
+        phone: payload.phone !== undefined ? payload.phone : profile.user.phone,
+        excludeUserId: profile.user.id,
+        transaction,
+      });
+
       await profile.user.update(
         {
           name: payload.name ?? profile.user.name,
-          email: payload.email !== undefined ? payload.email || null : profile.user.email,
-          phone: payload.phone ?? profile.user.phone,
+          email: payload.email !== undefined ? cleanEmail : profile.user.email,
+          phone: payload.phone !== undefined ? cleanPhone : profile.user.phone,
           role: nextRole,
           rbacRoleId: rbacRole?.id || null,
           status: payload.status ? normalizeStatus(payload.status) : profile.user.status,
@@ -417,10 +482,16 @@ async function updateUser(group, idOrCode, payload) {
         transaction,
       });
 
+      const { cleanPhone } = await ensureUniqueContact({
+        phone: payload.phone !== undefined ? payload.phone : profile.user.phone,
+        excludeUserId: profile.user.id,
+        transaction,
+      });
+
       await profile.user.update(
         {
           name: payload.name ?? profile.user.name,
-          phone: payload.phone ?? profile.user.phone,
+          phone: payload.phone !== undefined ? cleanPhone : profile.user.phone,
           status: payload.status ? normalizeStatus(payload.status) : profile.user.status,
           avatarInitials: payload.name ? getInitials(payload.name) : profile.user.avatarInitials,
         },
@@ -474,11 +545,30 @@ async function updateUser(group, idOrCode, payload) {
         ? 'FACTORY'
         : 'RETAIL_CUSTOMER'
       : customer.buyerType;
+    const isMainFactory =
+      buyerType === 'FACTORY'
+        ? payload.isMainFactory !== undefined
+          ? Boolean(payload.isMainFactory)
+          : Boolean(customer.isMainFactory)
+        : false;
+
+    if (isMainFactory) {
+      const existingMain = await Customer.findOne({
+        where: { buyerType: 'FACTORY', isMainFactory: true, id: { [Op.ne]: customer.id } },
+        transaction,
+      });
+      if (existingMain) {
+        throw ApiError.conflict(
+          `Main Factory is already set to "${existingMain.name}" (${existingMain.customerCode}). Only one Main Factory is allowed — uncheck it there first.`
+        );
+      }
+    }
 
     await customer.update(
       {
         name: payload.name ?? customer.name,
         buyerType,
+        isMainFactory,
         phone: payload.phone ?? customer.phone,
         dailyCommitmentL:
           payload.dailyCommitmentL != null ? toNumber(payload.dailyCommitmentL) : customer.dailyCommitmentL,
@@ -547,4 +637,101 @@ async function deleteUser(group, idOrCode) {
   });
 }
 
-module.exports = { listByGroup, createUser, updateUser, deleteUser };
+async function listCustomerPayments(customerIdOrCode) {
+  const customer = await resolveByIdOrCode(Customer, customerIdOrCode, 'customerCode');
+  const payments = await CustomerPayment.findAll({
+    where: { customerId: customer.id },
+    include: [
+      { model: StaffProfile, as: 'collectedByStaff', include: [{ model: User, as: 'user', attributes: ['name'] }] },
+    ],
+    order: [['paymentDate', 'DESC'], ['id', 'DESC']],
+  });
+
+  return payments.map((p) => ({
+    id: p.id,
+    customerCode: customer.customerCode,
+    customerName: customer.name,
+    paymentDate: p.paymentDate,
+    amount: toNumber(p.amount),
+    paymentMode: p.paymentMode === 'HAND_CASH' ? 'Hand Cash' : 'Bank / UPI',
+    referenceNo: p.referenceNo || '',
+    collectedBy: p.collectedByStaff?.user?.name || '',
+    notes: p.notes || '',
+  }));
+}
+
+async function recordCustomerPayment(customerIdOrCode, payload, userId) {
+  const amount = roundMoney(payload.amount);
+  if (amount <= 0) throw ApiError.badRequest('Payment amount must be greater than zero');
+
+  const paymentDate = payload.paymentDate || todayISO();
+  const isCash = String(payload.paymentMode || '').toLowerCase() === 'hand cash';
+  const paymentMode = isCash ? 'HAND_CASH' : 'BANK_UPI';
+
+  return sequelize.transaction(async (transaction) => {
+    const customer = await resolveByIdOrCode(Customer, customerIdOrCode, 'customerCode', { transaction });
+    const prevReceivable = toNumber(customer.outstandingReceivable);
+    const nextReceivable = roundMoney(Math.max(0, prevReceivable - amount));
+
+    const payment = await CustomerPayment.create(
+      {
+        customerId: customer.id,
+        paymentDate,
+        amount,
+        paymentMode,
+        referenceNo: payload.referenceNo || null,
+        notes: payload.notes || null,
+      },
+      { transaction }
+    );
+
+    await customer.update({ outstandingReceivable: nextReceivable }, { transaction });
+
+    await LedgerTransaction.create(
+      {
+        txnCode: generateCode('TXN'),
+        txnDate: paymentDate,
+        accountName: isCash ? 'Petty Cashbook' : 'HDFC Operating A/c',
+        paymentMode,
+        category: customer.buyerType === 'FACTORY' ? 'Factory Revenue' : 'Customer Sales',
+        sourceModule: customer.buyerType === 'FACTORY' ? 'Factory Sales' : 'Customer Sales',
+        description: `Payment Received (${isCash ? 'Hand Cash' : 'Bank / UPI'}) — ${customer.name}`,
+        type: 'CREDIT',
+        amount,
+        status: 'CLEARED',
+        referenceType: 'CUSTOMER_PAYMENT',
+        referenceId: payment.id,
+        createdByUserId: userId,
+      },
+      { transaction }
+    );
+
+    await recordAudit({
+      entityType: 'Customer',
+      entityId: customer.customerCode,
+      action: 'PAYMENT',
+      editedByUserId: userId,
+      oldValue: { outstandingReceivable: prevReceivable },
+      newValue: { outstandingReceivable: nextReceivable, receivedAmount: amount, paymentMode },
+      transaction,
+    });
+
+    return {
+      id: payment.id,
+      customerCode: customer.customerCode,
+      outstandingReceivable: nextReceivable,
+      receivedAmount: amount,
+      paymentDate,
+      paymentMode: isCash ? 'Hand Cash' : 'Bank / UPI',
+    };
+  });
+}
+
+module.exports = {
+  listByGroup,
+  createUser,
+  updateUser,
+  deleteUser,
+  listCustomerPayments,
+  recordCustomerPayment,
+};

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
   BarChart3,
@@ -15,6 +15,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { enquiryService } from '../../api';
 import { useAuth } from '../../context';
 import { usePermission } from '../../hooks';
 
@@ -37,7 +38,7 @@ const SIDEBAR_SECTIONS = [
         label: 'Enquiries & Requests',
         to: '/enquiries',
         icon: ClipboardList,
-        badgeCount: 12,
+        dynamicBadge: 'enquiries',
       },
     ],
   },
@@ -68,8 +69,37 @@ const SIDEBAR_SECTIONS = [
 
 export function Sidebar({ mobileOpen, onCloseMobile }) {
   const { can, currentRole } = usePermission();
-  const { user } = useAuth();
+  const { user, isAuthenticated } = useAuth();
   const location = useLocation();
+  const [pendingEnquiriesCount, setPendingEnquiriesCount] = useState(0);
+
+  useEffect(() => {
+    if (!isAuthenticated || !can('enquiries', 'view')) {
+      setPendingEnquiriesCount(0);
+      return;
+    }
+
+    let active = true;
+    const loadCount = () => {
+      enquiryService
+        .list()
+        .then((rows) => {
+          if (!active || !Array.isArray(rows)) return;
+          const pending = rows.filter(
+            (r) => r.status === 'Pending' || r.status === 'Under Review'
+          ).length;
+          setPendingEnquiriesCount(pending);
+        })
+        .catch(() => {});
+    };
+
+    loadCount();
+    window.addEventListener('mtcrm:enquiries-updated', loadCount);
+    return () => {
+      active = false;
+      window.removeEventListener('mtcrm:enquiries-updated', loadCount);
+    };
+  }, [isAuthenticated, location.pathname, can]);
 
   const isItemActive = (item) => {
     if (item.tab) {
@@ -168,11 +198,15 @@ export function Sidebar({ mobileOpen, onCloseMobile }) {
                           </span>
                         </span>
 
-                        {typeof item.badgeCount === 'number' && item.badgeCount > 0 && (
-                          <span className="px-1.5 py-0.5 min-w-[20px] text-center rounded-full text-[10px] font-bold bg-[#D97736] text-white shrink-0">
-                            {item.badgeCount}
-                          </span>
-                        )}
+                        {(() => {
+                          const badgeCount =
+                            item.dynamicBadge === 'enquiries' ? pendingEnquiriesCount : item.badgeCount;
+                          return typeof badgeCount === 'number' && badgeCount > 0 ? (
+                            <span className="px-1.5 py-0.5 min-w-[20px] text-center rounded-full text-[10px] font-bold bg-[#D97736] text-white shrink-0">
+                              {badgeCount}
+                            </span>
+                          ) : null;
+                        })()}
                       </Link>
                     );
                   })}

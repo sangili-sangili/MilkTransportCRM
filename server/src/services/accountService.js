@@ -1,5 +1,6 @@
+const { Op } = require('sequelize');
 const ApiError = require('../utils/ApiError');
-const { generateCode, resolveByIdOrCode } = require('../utils/lookup');
+const { generateCode, resolveByIdOrCode, resolveClient } = require('../utils/lookup');
 const { toNumber, roundMoney, todayISO } = require('../utils/formatters');
 const { recordAudit } = require('./auditService');
 const {
@@ -10,6 +11,7 @@ const {
   FeedDisbursement,
   StaffPayroll,
   StaffProfile,
+  MilkProcurementLog,
   ClientProfile,
   Route,
   User,
@@ -384,12 +386,7 @@ async function recordThirdPartyCowFoodPurchase(payload, userId) {
   const today = payload.date || todayISO();
   const packets = Math.max(1, Number(payload.packetCount || 1));
 
-  const client = await resolveByIdOrCode(
-    ClientProfile,
-    payload.clientId || payload.clientCode || payload.clientName,
-    'clientCode',
-    { include: [{ model: User, as: 'user' }] }
-  );
+  const client = await resolveClient({ ClientProfile, User }, payload);
   const dealer = await FeedDealer.findOne({
     where: { dealerName: payload.dealerName },
   });
@@ -476,12 +473,117 @@ async function recordThirdPartyCowFoodPurchase(payload, userId) {
   });
 }
 
+async function generateStaffPayroll({ monthKey } = {}, userId) {
+  const targetMonth = String(monthKey || todayISO().slice(0, 7));
+  const [yStr, mStr] = targetMonth.split('-');
+  const year = Number(yStr);
+  const monthIdx = Number(mStr) - 1;
+  if (!year || monthIdx < 0 || monthIdx > 11) {
+    throw ApiError.badRequest('monthKey must be in YYYY-MM format');
+  }
+
+  const endDay = new Date(year, monthIdx + 1, 0).getDate();
+  const salaryStartDate = `${targetMonth}-01`;
+  const salaryEndDate = `${targetMonth}-${String(endDay).padStart(2, '0')}`;
+
+  const [staffList, procLogs, staffRecoveries] = await Promise.all([
+    StaffProfile.findAll({
+      include: [
+        { model: User, as: 'user', where: { status: { [Op.ne]: 'INACTIVE' } } },
+        { model: Route, as: 'routes', through: { attributes: [] } },
+      ],
+    }),
+    MilkProcurementLog.findAll({
+      where: { logDate: { [Op.between]: [salaryStartDate, salaryEndDate] } },
+    }),
+    LoanFeedRecord.findAll({
+      where: {
+        partyType: 'STAFF',
+        status: { [Op.in]: ['ACTIVE', 'PARTIAL'] },
+      },
+    }),
+  ]);
+
+  let generatedCount = 0;
+
+  await sequelize.transaction(async (transaction) => {
+    for (const staff of staffList) {
+      const existing = await StaffPayroll.findOne({
+        where: { staffId: staff.id, monthKey: targetMonth },
+        transaction,
+      });
+      if (existing && existing.status === 'PAID') continue;
+
+      const staffRouteIds = new Set((staff.routes || []).map((r) => r.id));
+      const matchedLogs = procLogs.filter(
+        (l) => l.staffId === staff.id || (!l.staffId && staffRouteIds.has(l.routeId))
+      );
+
+      const collectedLiters = roundMoney(matchedLogs.reduce((s, l) => s + toNumber(l.totalLiters), 0));
+      const collectionAmount = roundMoney(matchedLogs.reduce((s, l) => s + toNumber(l.totalAmount), 0));
+      const baseSalary = toNumber(staff.baseSalary, 0);
+
+      const myRecs = staffRecoveries.filter((r) => r.staffId === staff.id);
+      const loanDeduction = roundMoney(
+        myRecs
+          .filter((r) => r.category === 'STAFF_LOAN')
+          .reduce((s, r) => s + Math.min(toNumber(r.pendingBalance), toNumber(r.cycleDeductionAmount)), 0)
+      );
+      const advanceDeduction = roundMoney(
+        myRecs
+          .filter((r) => r.category === 'STAFF_ADVANCE')
+          .reduce((s, r) => s + Math.min(toNumber(r.pendingBalance), toNumber(r.cycleDeductionAmount)), 0)
+      );
+      const netSalary = roundMoney(Math.max(0, baseSalary - loanDeduction - advanceDeduction));
+
+      const values = {
+        salaryStartDate,
+        salaryEndDate,
+        collectedLiters,
+        collectionAmount,
+        baseSalary,
+        loanDeduction,
+        advanceDeduction,
+        netSalary,
+        status: 'READY',
+      };
+
+      if (existing) {
+        await existing.update(values, { transaction });
+      } else {
+        await StaffPayroll.create(
+          {
+            payrollCode: `SP-${targetMonth.replace('-', '')}-${staff.staffCode}`,
+            staffId: staff.id,
+            monthKey: targetMonth,
+            ...values,
+          },
+          { transaction }
+        );
+      }
+      generatedCount += 1;
+    }
+
+    await recordAudit({
+      entityType: 'StaffPayroll',
+      entityId: targetMonth,
+      action: 'GENERATE_BATCH',
+      editedByUserId: userId,
+      newValue: { monthKey: targetMonth, generatedCount },
+      transaction,
+    });
+  });
+
+  return { monthKey: targetMonth, salaryStartDate, salaryEndDate, generatedCount };
+}
+
 module.exports = {
   getLedger,
   addLedgerEntry,
   getFeedInventory,
   getRecentFeedDisbursed,
   getStaffPayroll,
+  generateStaffPayroll,
   payStaffSalary,
   getLoanFeedAccounts,
   updateCycleDeduction,

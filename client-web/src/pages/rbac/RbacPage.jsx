@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, RotateCcw, ShieldCheck, Smartphone, Monitor } from 'lucide-react';
 import { MENU_DEFINITIONS, APP_ROLES } from '../../api';
 import { Badge, Button, SortableTh } from '../../components/ui';
-import { usePermissionContext } from '../../context';
+import { usePermissionContext, useToast } from '../../context';
 import { usePermission, useTableSort } from '../../hooks';
 
 const ACTIONS = ['view', 'create', 'edit', 'delete', 'approve'];
@@ -10,6 +10,7 @@ const ACTIONS = ['view', 'create', 'edit', 'delete', 'approve'];
 export function RbacPage() {
   const { roles, updateRolePermissions } = usePermissionContext();
   const { canEdit } = usePermission('rbac');
+  const toast = useToast();
   const [selectedRoleId, setSelectedRoleId] = useState(roles[0]?.id || '');
   const [draftMatrix, setDraftMatrix] = useState({});
   const [savedNotice, setSavedNotice] = useState(false);
@@ -38,6 +39,7 @@ export function RbacPage() {
     if (!activeRole) return;
     await updateRolePermissions(activeRole.id, draftMatrix);
     setSavedNotice(true);
+    toast.success(`RBAC permissions saved for ${activeRole.displayName}.`);
     setTimeout(() => setSavedNotice(false), 2500);
   };
 

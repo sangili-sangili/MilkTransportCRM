@@ -21,7 +21,8 @@ import {
   RotateCcw,
   Sun,
 } from 'lucide-react';
-import { dashboardService } from '../../api';
+import { dashboardService, enquiryService } from '../../api';
+import { useToast } from '../../context';
 import {
   KpiCowArt,
   KpiFeedWedgeArt,
@@ -52,16 +53,20 @@ function CustomTrendTooltip({ active, payload, label }) {
 }
 
 export function DashboardPage() {
+  const toast = useToast();
   const [overview, setOverview] = useState(null);
   const [shiftFilter, setShiftFilter] = usePersistedState('mtcrm_dash_shift', 'ALL');
   const [approvals, setApprovals] = useState([]);
   const { sortConfig, requestSort, sortRows, resetSort } = useTableSort(null, 'asc', 'mtcrm_dash_ledger_sort');
 
+  const loadOverview = async () => {
+    const data = await dashboardService.getOverview();
+    setOverview(data);
+    setApprovals(data?.pendingApprovals || []);
+  };
+
   useEffect(() => {
-    dashboardService.getOverview().then((data) => {
-      setOverview(data);
-      setApprovals(data?.pendingApprovals || []);
-    });
+    loadOverview();
   }, []);
 
   const filteredTrend = useMemo(() => {
@@ -80,7 +85,8 @@ export function DashboardPage() {
   const { kpis, recentLedger } = overview;
   const sortedLedger = sortRows(recentLedger);
 
-  const handleApprovalAction = (id, decision) => {
+  const handleApprovalAction = async (id, decision) => {
+    await enquiryService.decide(id, decision, `${decision} from Dashboard`);
     setApprovals((prev) =>
       prev.map((item) =>
         item.id === id
@@ -88,6 +94,8 @@ export function DashboardPage() {
           : item
       )
     );
+    toast.success(`Request ${id} ${decision.toLowerCase()}.`);
+    loadOverview();
   };
 
   return (

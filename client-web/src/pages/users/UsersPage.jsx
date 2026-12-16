@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { CalendarDays, Download, Eye, Pencil, Trash2, UserPlus } from 'lucide-react';
+import { Banknote, CalendarDays, Download, Eye, Pencil, Trash2, UserPlus } from 'lucide-react';
 import { settingsService, userService } from '../../api';
-import { Badge, Button, DataTable } from '../../components/ui';
+import { Badge, Button, DataTable, Modal } from '../../components/ui';
+import { useToast } from '../../context';
 import { usePermission, usePersistedState } from '../../hooks';
 import { exportToExcel, formatCurrency, formatLiters, getTodayISODate } from '../../utils';
 import { StaffDeleteModal, StaffFormModal, StaffViewDrawer } from './StaffModals';
@@ -26,6 +27,7 @@ function filterEntriesByDate(entries = [], fromDate, toDate) {
 
 export function UsersPage() {
   const { canCreate, canEdit, canDelete } = usePermission('users');
+  const toast = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = VALID_TABS.has(searchParams.get('tab')) ? searchParams.get('tab') : 'clients';
   const [group, setGroup] = useState(initialTab);
@@ -52,11 +54,13 @@ export function UsersPage() {
   const [viewingClient, setViewingClient] = useState(null);
   const [deletingClient, setDeletingClient] = useState(null);
 
-  // Customer / Factory Add / Edit / View / Delete state
+  // Customer / Factory Add / Edit / View / Delete / Payment state
   const [customerModalOpen, setCustomerModalOpen] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState(null);
   const [viewingCustomer, setViewingCustomer] = useState(null);
   const [deletingCustomer, setDeletingCustomer] = useState(null);
+  const [payingCustomer, setPayingCustomer] = useState(null);
+  const [custPayForm, setCustPayForm] = useState({ amount: '', paymentMode: 'Hand Cash', referenceNo: '' });
 
   useEffect(() => {
     const paramTab = searchParams.get('tab');
@@ -149,68 +153,119 @@ export function UsersPage() {
 
   // Staff handlers
   const handleSaveStaff = async (payload, existingId) => {
-    if (existingId) {
-      const updated = await userService.updateUser('staff', existingId, payload);
-      setUsersMap((prev) => ({
-        ...prev,
-        staff: prev.staff.map((s) => (s.id === existingId ? { ...s, ...updated, id: existingId } : s)),
-      }));
-    } else {
-      const created = await userService.createUser('staff', payload);
-      setUsersMap((prev) => ({ ...prev, staff: [created, ...prev.staff] }));
+    try {
+      if (existingId) {
+        const updated = await userService.updateUser('staff', existingId, payload);
+        setUsersMap((prev) => ({
+          ...prev,
+          staff: prev.staff.map((s) => (s.id === existingId ? { ...s, ...updated, id: existingId } : s)),
+        }));
+        toast.success(`Staff member "${updated.name}" updated.`);
+      } else {
+        const created = await userService.createUser('staff', payload);
+        setUsersMap((prev) => ({ ...prev, staff: [created, ...prev.staff] }));
+        toast.success(`Staff member "${created.name}" created.`);
+      }
+      setStaffModalOpen(false);
+      setEditingStaff(null);
+    } catch {
+      // Error toast triggered globally by axiosInstance interceptor
     }
-    setStaffModalOpen(false);
-    setEditingStaff(null);
   };
 
   const handleConfirmDeleteStaff = async (id) => {
-    await userService.deleteUser('staff', id);
-    setUsersMap((prev) => ({ ...prev, staff: prev.staff.filter((s) => s.id !== id) }));
-    setDeletingStaff(null);
+    try {
+      await userService.deleteUser('staff', id);
+      setUsersMap((prev) => ({ ...prev, staff: prev.staff.filter((s) => s.id !== id) }));
+      setDeletingStaff(null);
+      toast.success('Staff member deleted.');
+    } catch {
+      // Error toast triggered globally
+    }
   };
 
   // Client handlers
   const handleSaveClient = async (payload, existingId) => {
-    if (existingId) {
-      const updated = await userService.updateUser('clients', existingId, payload);
-      setUsersMap((prev) => ({
-        ...prev,
-        clients: prev.clients.map((c) => (c.id === existingId ? { ...c, ...updated, id: existingId } : c)),
-      }));
-    } else {
-      const created = await userService.createUser('clients', payload);
-      setUsersMap((prev) => ({ ...prev, clients: [created, ...prev.clients] }));
+    try {
+      if (existingId) {
+        const updated = await userService.updateUser('clients', existingId, payload);
+        setUsersMap((prev) => ({
+          ...prev,
+          clients: prev.clients.map((c) => (c.id === existingId ? { ...c, ...updated, id: existingId } : c)),
+        }));
+        toast.success(`Farmer client "${updated.name}" updated.`);
+      } else {
+        const created = await userService.createUser('clients', payload);
+        setUsersMap((prev) => ({ ...prev, clients: [created, ...prev.clients] }));
+        toast.success(`Farmer client "${created.name}" created.`);
+      }
+      setClientModalOpen(false);
+      setEditingClient(null);
+    } catch {
+      // Error toast triggered globally
     }
-    setClientModalOpen(false);
-    setEditingClient(null);
   };
 
   const handleConfirmDeleteClient = async (id) => {
-    await userService.deleteUser('clients', id);
-    setUsersMap((prev) => ({ ...prev, clients: prev.clients.filter((c) => c.id !== id) }));
-    setDeletingClient(null);
+    try {
+      await userService.deleteUser('clients', id);
+      setUsersMap((prev) => ({ ...prev, clients: prev.clients.filter((c) => c.id !== id) }));
+      setDeletingClient(null);
+      toast.success('Farmer client deleted.');
+    } catch {
+      // Error toast triggered globally
+    }
   };
 
   // Customer / Factory handlers
   const handleSaveCustomer = async (payload, existingId) => {
-    if (existingId) {
-      const updated = await userService.updateUser('customers', existingId, payload);
-      setUsersMap((prev) => ({
-        ...prev,
-        customers: prev.customers.map((cu) => (cu.id === existingId ? { ...cu, ...updated, id: existingId } : cu)),
-      }));
-    } else {
-      const created = await userService.createUser('customers', payload);
-      setUsersMap((prev) => ({ ...prev, customers: [created, ...prev.customers] }));
+    try {
+      if (existingId) {
+        const updated = await userService.updateUser('customers', existingId, payload);
+        setUsersMap((prev) => ({
+          ...prev,
+          customers: prev.customers.map((cu) => (cu.id === existingId ? { ...cu, ...updated, id: existingId } : cu)),
+        }));
+        toast.success(`Buyer "${updated.name}" updated.`);
+      } else {
+        const created = await userService.createUser('customers', payload);
+        setUsersMap((prev) => ({ ...prev, customers: [created, ...prev.customers] }));
+        toast.success(`Buyer "${created.name}" created.`);
+      }
+      setCustomerModalOpen(false);
+      setEditingCustomer(null);
+    } catch {
+      // Error toast triggered globally
     }
-    setCustomerModalOpen(false);
-    setEditingCustomer(null);
   };
 
   const handleConfirmDeleteCustomer = async (id) => {
-    await userService.deleteUser('customers', id);
-    setUsersMap((prev) => ({ ...prev, customers: prev.customers.filter((cu) => cu.id !== id) }));
-    setDeletingCustomer(null);
+    try {
+      await userService.deleteUser('customers', id);
+      setUsersMap((prev) => ({ ...prev, customers: prev.customers.filter((cu) => cu.id !== id) }));
+      setDeletingCustomer(null);
+      toast.success('Buyer deleted.');
+    } catch {
+      // Error toast triggered globally
+    }
+  };
+
+  const handleRecordCustomerPayment = async (e) => {
+    e.preventDefault();
+    if (!payingCustomer) return;
+    try {
+      await userService.recordCustomerPayment(payingCustomer.id, {
+        amount: Number(custPayForm.amount || 0),
+        paymentMode: custPayForm.paymentMode,
+        referenceNo: custPayForm.referenceNo,
+      });
+      const refreshed = await userService.listByGroup();
+      setUsersMap(refreshed);
+      toast.success(`Payment of ${formatCurrency(custPayForm.amount)} recorded for ${payingCustomer.name}.`);
+      setPayingCustomer(null);
+    } catch {
+      // Error toast triggered globally
+    }
   };
 
   // Export handlers
@@ -460,7 +515,10 @@ export function UsersPage() {
       header: 'Factory / Retail Buyer',
       render: (r) => (
         <div>
-          <div className="font-semibold text-[var(--text-primary)]">{r.name}</div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <span className="font-semibold text-[var(--text-primary)]">{r.name}</span>
+            {r.isMainFactory && <Badge tone="success">Main Factory</Badge>}
+          </div>
           <div className="text-[11px] text-[var(--text-muted)]">{r.phone}</div>
         </div>
       ),
@@ -507,17 +565,39 @@ export function UsersPage() {
       key: 'actions',
       header: 'Actions',
       align: 'right',
-      render: (r) =>
-        renderActionsCell(
-          r,
-          setViewingCustomer,
-          (cu) => {
-            setEditingCustomer(cu);
-            setCustomerModalOpen(true);
-          },
-          setDeletingCustomer,
-          'buyer'
-        ),
+      render: (r) => (
+        <div className="inline-flex items-center justify-end gap-1">
+          {canEdit && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPayingCustomer(r);
+                setCustPayForm({
+                  amount: String(r.outstandingReceivable || ''),
+                  paymentMode: 'Hand Cash',
+                  referenceNo: '',
+                });
+              }}
+              className="p-1.5 rounded-lg text-emerald-600 hover:bg-emerald-500/10 cursor-pointer"
+              title="Receive Payment"
+              aria-label={`Receive payment from ${r.name}`}
+            >
+              <Banknote className="w-4 h-4" />
+            </button>
+          )}
+          {renderActionsCell(
+            r,
+            setViewingCustomer,
+            (cu) => {
+              setEditingCustomer(cu);
+              setCustomerModalOpen(true);
+            },
+            setDeletingCustomer,
+            'buyer'
+          )}
+        </div>
+      ),
     },
   ];
 
@@ -758,6 +838,7 @@ export function UsersPage() {
         onSave={handleSaveCustomer}
         editingCustomer={editingCustomer}
         retailInhouseRate={retailInhouseRate}
+        customersList={usersMap.customers}
       />
       <CustomerViewDrawer
         customer={viewingCustomer}
@@ -774,6 +855,64 @@ export function UsersPage() {
         onClose={() => setDeletingCustomer(null)}
         onConfirm={handleConfirmDeleteCustomer}
       />
+
+      <Modal
+        open={Boolean(payingCustomer)}
+        onClose={() => setPayingCustomer(null)}
+        maxWidth="max-w-md"
+        title={payingCustomer ? `Receive Payment · ${payingCustomer.name}` : 'Receive Payment'}
+        subtitle="Posts receipt to Cashbook Ledger and reduces outstanding receivable."
+      >
+        {payingCustomer && (
+          <form onSubmit={handleRecordCustomerPayment} className="space-y-4">
+            <div className="text-xs text-[var(--text-secondary)]">
+              Current Outstanding Receivable:{' '}
+              <strong className="text-[var(--text-primary)]">{formatCurrency(payingCustomer.outstandingReceivable)}</strong>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Amount Received (₹) *</label>
+              <input
+                type="number"
+                min="1"
+                step="0.01"
+                required
+                value={custPayForm.amount}
+                onChange={(e) => setCustPayForm({ ...custPayForm, amount: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm font-semibold"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Payment Mode</label>
+                <select
+                  value={custPayForm.paymentMode}
+                  onChange={(e) => setCustPayForm({ ...custPayForm, paymentMode: e.target.value })}
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
+                >
+                  <option value="Hand Cash">Hand Cash</option>
+                  <option value="Bank / UPI">Bank / UPI</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Reference / UTR</label>
+                <input
+                  type="text"
+                  value={custPayForm.referenceNo}
+                  onChange={(e) => setCustPayForm({ ...custPayForm, referenceNo: e.target.value })}
+                  placeholder="Optional receipt #"
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="secondary" onClick={() => setPayingCustomer(null)}>
+                Cancel
+              </Button>
+              <Button type="submit">Record Payment</Button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </div>
   );
 }

@@ -14,8 +14,8 @@ module.exports = (sequelize, DataTypes) => {
   Route.associate = (db) => {
     Route.belongsToMany(db.StaffProfile, {
       through: db.StaffRoute,
-      foreignKey: 'route_id',
-      otherKey: 'staff_id',
+      foreignKey: 'routeId',
+      otherKey: 'staffId',
       as: 'staffMembers',
     });
     Route.hasMany(db.ClientProfile, { foreignKey: 'route_id', as: 'clients' });

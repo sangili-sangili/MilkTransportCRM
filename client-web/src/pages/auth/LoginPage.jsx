@@ -3,13 +3,14 @@ import { useNavigate } from 'react-router-dom';
 import { PastureLogo } from '../../assets/PastureLogo';
 import { LeafWatermark } from '../../assets/PastureArt';
 import { Button } from '../../components/ui';
-import { useAuth } from '../../context';
+import { useAuth, useToast } from '../../context';
 
 export function LoginPage() {
   const { login, loading } = useAuth();
+  const toast = useToast();
   const navigate = useNavigate();
-  const [email, setEmail] = useState('karthik@milktransportcrm.in');
-  const [password, setPassword] = useState('pasture123');
+  const [email, setEmail] = useState('admin@gmail.com');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
 
   const handleSubmit = async (e) => {
@@ -17,9 +18,17 @@ export function LoginPage() {
     setError('');
     try {
       await login({ email, password });
+      toast.success('Welcome back to MilkTransportCRM.');
       navigate('/dashboard', { replace: true });
     } catch (err) {
-      setError(err?.response?.data?.message || 'Unable to sign in. Please verify credentials.');
+      const apiMsg = err?.response?.data?.message;
+      const isProxyDown = !err?.response || (err.response.status >= 500 && !apiMsg);
+      setError(
+        apiMsg ||
+          (isProxyDown
+            ? 'Cannot connect to backend server on port 5000. Please start the backend (`cd server; npm run dev`).'
+            : 'Unable to sign in. Please verify credentials.')
+      );
     }
   };
 
@@ -51,6 +60,8 @@ export function LoginPage() {
             <input
               type="email"
               required
+              minLength={5}
+              maxLength={150}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/35"
@@ -63,6 +74,9 @@ export function LoginPage() {
             <input
               type="password"
               required
+              minLength={4}
+              maxLength={100}
+              placeholder="Enter password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm focus:outline-none focus:ring-2 focus:ring-[var(--accent-primary)]/35"
@@ -75,21 +89,28 @@ export function LoginPage() {
         </form>
 
         <div className="mt-6 pt-5 border-t border-[var(--border-subtle)]">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2">
-            Quick Demo Credentials
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-muted)] mb-2.5">
+            Seeded Admin Panel Credentials (Click to fill)
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             {[
-              { label: 'Admin', mail: 'karthik@milktransportcrm.in' },
-              { label: 'Sub Admin', mail: 'subadmin@milktransportcrm.in' },
+              { label: 'Admin', mail: 'admin@gmail.com', pass: 'Admin@123' },
+              { label: 'Sub Admin', mail: 'subadmin@milktransportcrm.in', pass: 'Admin@123' },
             ].map((preset) => (
               <button
                 key={preset.label}
                 type="button"
-                onClick={() => setEmail(preset.mail)}
-                className="px-2.5 py-1 rounded-lg text-xs bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] hover:border-[var(--accent-primary)] cursor-pointer"
+                onClick={() => {
+                  setEmail(preset.mail);
+                  setPassword(preset.pass);
+                }}
+                className="text-left p-2.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] hover:border-[var(--accent-primary)] transition-colors cursor-pointer"
               >
-                {preset.label}
+                <div className="text-xs font-bold text-[var(--text-primary)]">{preset.label}</div>
+                <div className="text-[11px] text-[var(--text-secondary)] truncate mt-0.5">{preset.mail}</div>
+                <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                  Password: <span className="font-mono font-semibold text-[var(--text-primary)]">{preset.pass}</span>
+                </div>
               </button>
             ))}
           </div>

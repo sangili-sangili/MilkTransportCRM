@@ -7,8 +7,7 @@ export {
 export * from './services';
 export {
   MENU_DEFINITIONS,
-  INITIAL_ROLES,
   APP_ROLES,
   ADMIN_PANEL_ROLES,
   ROUTE_OPTIONS,
-} from './mockData';
+} from './constants';

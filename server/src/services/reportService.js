@@ -4,6 +4,7 @@ const {
   ShrinkageReconciliation,
   StaffPayroll,
   Route,
+  Customer,
 } = require('../models');
 const { toNumber, roundMoney } = require('../utils/formatters');
 
@@ -77,4 +78,62 @@ async function getAnalytics() {
   return { monthlyFinancials, shrinkageByRoute };
 }
 
-module.exports = { getAnalytics };
+async function getAgingDues() {
+  const customers = await Customer.findAll({
+    where: { status: 'ACTIVE' },
+    include: [
+      {
+        model: MilkSalesLog,
+        as: 'salesLogs',
+        required: false,
+        order: [['saleDate', 'DESC']],
+      },
+    ],
+    order: [['outstandingReceivable', 'DESC']],
+  });
+
+  const now = new Date();
+  return customers.map((c) => {
+    let days0to7 = 0;
+    let days8to15 = 0;
+    let days16to30 = 0;
+    let days30Plus = 0;
+    let remainingToAllocate = toNumber(c.outstandingReceivable, 0);
+
+    const openSales = [...(c.salesLogs || [])]
+      .filter((s) => s.status !== 'SETTLED')
+      .sort((a, b) => String(b.saleDate).localeCompare(String(a.saleDate)));
+
+    for (const sale of openSales) {
+      if (remainingToAllocate <= 0) break;
+      const portion = Math.min(remainingToAllocate, toNumber(sale.invoiceAmount, 0));
+      const ageDays = Math.max(
+        0,
+        Math.floor((now.getTime() - new Date(`${sale.saleDate}T00:00:00Z`).getTime()) / 86400000)
+      );
+      if (ageDays <= 7) days0to7 = roundMoney(days0to7 + portion);
+      else if (ageDays <= 15) days8to15 = roundMoney(days8to15 + portion);
+      else if (ageDays <= 30) days16to30 = roundMoney(days16to30 + portion);
+      else days30Plus = roundMoney(days30Plus + portion);
+      remainingToAllocate = roundMoney(remainingToAllocate - portion);
+    }
+
+    if (remainingToAllocate > 0) {
+      days0to7 = roundMoney(days0to7 + remainingToAllocate);
+    }
+
+    return {
+      customerCode: c.customerCode,
+      customerName: c.name,
+      buyerType: c.buyerType === 'FACTORY' ? 'Factory' : 'Retail Customer',
+      creditTerms: c.creditTerms,
+      days0to7,
+      days8to15,
+      days16to30,
+      days30Plus,
+      totalOutstanding: toNumber(c.outstandingReceivable, 0),
+    };
+  });
+}
+
+module.exports = { getAnalytics, getAgingDues };

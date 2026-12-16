@@ -1,12 +1,14 @@
 const { Op } = require('sequelize');
 const ApiError = require('../utils/ApiError');
 const { generateCode, resolveByIdOrCode } = require('../utils/lookup');
-const { toNumber, roundMoney, todayISO } = require('../utils/formatters');
+const { toNumber, roundMoney, todayISO, formatMonthLabel } = require('../utils/formatters');
 const { recordAudit } = require('./auditService');
 const {
   sequelize,
   ClientSettlement,
   ClientProfile,
+  MilkProcurementLog,
+  LoanFeedRecord,
   User,
   LedgerTransaction,
 } = require('../models');
@@ -67,7 +69,11 @@ async function listSettlements(filters = {}) {
   return serialized;
 }
 
-async function markPaid(idOrCode, { utrNumber, settledPendingIds = [] }, userId) {
+async function markPaid(
+  idOrCode,
+  { utrNumber, settledPendingIds = [], feedDeduction, loanDeduction, advanceDeduction },
+  userId
+) {
   const paidDate = todayISO();
   const utr = String(utrNumber || '').trim() || generateCode('UTR');
 
@@ -80,6 +86,23 @@ async function markPaid(idOrCode, { utrNumber, settledPendingIds = [] }, userId)
     if (primary.status === 'PAID') {
       throw ApiError.conflict(`Settlement ${primary.settlementCode} is already paid`);
     }
+
+    const nextFeedDed =
+      feedDeduction != null ? Math.max(0, roundMoney(feedDeduction)) : toNumber(primary.feedDeduction);
+    const nextLoanDed =
+      loanDeduction != null ? Math.max(0, roundMoney(loanDeduction)) : toNumber(primary.loanDeduction);
+    const nextAdvDed =
+      advanceDeduction != null ? Math.max(0, roundMoney(advanceDeduction)) : toNumber(primary.advanceDeduction);
+    const nextNetPayable = roundMoney(
+      Math.max(
+        0,
+        toNumber(primary.grossMilkAmount) +
+          toNumber(primary.transportBonus) -
+          nextFeedDed -
+          nextLoanDed -
+          nextAdvDed
+      )
+    );
 
     let previousPendingCleared = 0;
     const clearedCodes = [];
@@ -120,10 +143,14 @@ async function markPaid(idOrCode, { utrNumber, settledPendingIds = [] }, userId)
       }
     }
 
-    const totalCombinedPayable = roundMoney(toNumber(primary.netPayable) + previousPendingCleared);
+    const totalCombinedPayable = roundMoney(nextNetPayable + previousPendingCleared);
 
     await primary.update(
       {
+        feedDeduction: nextFeedDed,
+        loanDeduction: nextLoanDed,
+        advanceDeduction: nextAdvDed,
+        netPayable: nextNetPayable,
         status: 'PAID',
         paymentMode: 'BANK_UPI',
         paidAt: paidDate,
@@ -176,4 +203,145 @@ async function markPaid(idOrCode, { utrNumber, settledPendingIds = [] }, userId)
   });
 }
 
-module.exports = { listSettlements, markPaid };
+function getDefaultCycleRange(cycleType = '15_DAY') {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth();
+  const d = now.getDate();
+  const monthKey = `${y}-${String(m + 1).padStart(2, '0')}`;
+  if (cycleType === '30_DAY') {
+    const endDay = new Date(y, m + 1, 0).getDate();
+    return {
+      cycleType: '30_DAY',
+      startDate: `${monthKey}-01`,
+      endDate: `${monthKey}-${String(endDay).padStart(2, '0')}`,
+      cycleLabel: `${formatMonthLabel(monthKey)} (Full Month)`,
+    };
+  }
+  if (d <= 15) {
+    return {
+      cycleType: '15_DAY',
+      startDate: `${monthKey}-01`,
+      endDate: `${monthKey}-15`,
+      cycleLabel: `01–15 ${formatMonthLabel(monthKey)}`,
+    };
+  }
+  const endDay = new Date(y, m + 1, 0).getDate();
+  return {
+    cycleType: '15_DAY',
+    startDate: `${monthKey}-16`,
+    endDate: `${monthKey}-${String(endDay).padStart(2, '0')}`,
+    cycleLabel: `16–${endDay} ${formatMonthLabel(monthKey)}`,
+  };
+}
+
+async function generateSettlements({ cycleType = '15_DAY', startDate, endDate, cycleLabel } = {}, userId) {
+  const defaults = getDefaultCycleRange(cycleType);
+  const resolvedStart = startDate || defaults.startDate;
+  const resolvedEnd = endDate || defaults.endDate;
+  const monthKey = resolvedEnd.slice(0, 7);
+  const monthLabel = formatMonthLabel(monthKey);
+  const resolvedLabel = cycleLabel || defaults.cycleLabel;
+  const dbCycleType = cycleType === '30_DAY' || cycleType === 'THIRTY_DAY' ? 'THIRTY_DAY' : 'FIFTEEN_DAY';
+
+  const [clients, procLogs, activeRecoveries] = await Promise.all([
+    ClientProfile.findAll({
+      where: { cycleType: dbCycleType },
+      include: [{ model: User, as: 'user', where: { status: 'ACTIVE' } }],
+    }),
+    MilkProcurementLog.findAll({
+      where: { logDate: { [Op.between]: [resolvedStart, resolvedEnd] } },
+    }),
+    LoanFeedRecord.findAll({
+      where: {
+        partyType: 'CLIENT',
+        status: { [Op.in]: ['ACTIVE', 'PARTIAL'] },
+        settlementMode: 'CYCLE_DEDUCTION',
+      },
+    }),
+  ]);
+
+  let generatedCount = 0;
+
+  await sequelize.transaction(async (transaction) => {
+    for (const client of clients) {
+      const existing = await ClientSettlement.findOne({
+        where: {
+          clientId: client.id,
+          cycleStartDate: resolvedStart,
+          cycleEndDate: resolvedEnd,
+        },
+        transaction,
+      });
+
+      if (existing && existing.status === 'PAID') continue;
+
+      const clientLogs = procLogs.filter((l) => l.clientId === client.id);
+      const totalLiters = roundMoney(clientLogs.reduce((s, l) => s + toNumber(l.totalLiters), 0));
+      const grossMilkAmount = roundMoney(clientLogs.reduce((s, l) => s + toNumber(l.totalAmount), 0));
+
+      const clientRecs = activeRecoveries.filter((r) => r.clientId === client.id);
+      const scheduledAmt = (cat) =>
+        roundMoney(
+          clientRecs
+            .filter((r) => r.category === cat)
+            .reduce((s, r) => s + Math.min(toNumber(r.pendingBalance), toNumber(r.cycleDeductionAmount)), 0)
+        );
+
+      // Deduction priority: Loan EMI -> Cow Food -> Cash Advance
+      let remainingGross = grossMilkAmount;
+      const loanDeduction = Math.min(remainingGross, scheduledAmt('LOAN'));
+      remainingGross = roundMoney(remainingGross - loanDeduction);
+      const feedDeduction = Math.min(remainingGross, scheduledAmt('COW_FOOD'));
+      remainingGross = roundMoney(remainingGross - feedDeduction);
+      const advanceDeduction = Math.min(remainingGross, scheduledAmt('ADVANCE'));
+      const netPayable = roundMoney(
+        Math.max(0, grossMilkAmount - loanDeduction - feedDeduction - advanceDeduction)
+      );
+
+      const values = {
+        cycleType: dbCycleType,
+        cycleLabel: resolvedLabel,
+        monthKey,
+        monthLabel,
+        cycleStartDate: resolvedStart,
+        cycleEndDate: resolvedEnd,
+        totalLiters,
+        grossMilkAmount,
+        feedDeduction,
+        loanDeduction,
+        advanceDeduction,
+        transportBonus: 0,
+        netPayable,
+        status: totalLiters > 0 ? 'READY' : 'PENDING',
+      };
+
+      if (existing) {
+        await existing.update(values, { transaction });
+      } else {
+        await ClientSettlement.create(
+          {
+            settlementCode: `PAY-${monthKey.replace('-', '')}-${client.clientCode}-${resolvedStart.slice(-2)}`,
+            clientId: client.id,
+            ...values,
+          },
+          { transaction }
+        );
+      }
+      generatedCount += 1;
+    }
+
+    await recordAudit({
+      entityType: 'ClientSettlement',
+      entityId: `${monthKey}:${resolvedStart}..${resolvedEnd}`,
+      action: 'GENERATE_BATCH',
+      editedByUserId: userId,
+      newValue: { cycleType: dbCycleType, generatedCount },
+      transaction,
+    });
+  });
+
+  return { generatedCount, cycleLabel: resolvedLabel, startDate: resolvedStart, endDate: resolvedEnd };
+}
+
+module.exports = { listSettlements, markPaid, generateSettlements };

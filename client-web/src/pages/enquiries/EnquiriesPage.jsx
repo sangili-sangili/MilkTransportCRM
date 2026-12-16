@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, Plus, XCircle } from 'lucide-react';
-import { enquiryService, settingsService } from '../../api';
+import { enquiryService, settingsService, userService } from '../../api';
 import { Badge, Button, DataTable, Modal } from '../../components/ui';
+import { useToast } from '../../context';
 import { usePermission, usePersistedState } from '../../hooks';
 import { formatCurrency, formatDateShort } from '../../utils';
 
@@ -19,8 +20,10 @@ const CATEGORY_TONE = {
 
 export function EnquiriesPage() {
   const { canApprove, canCreate } = usePermission('enquiries');
+  const toast = useToast();
   const [enquiries, setEnquiries] = useState([]);
   const [dealers, setDealers] = useState([]);
+  const [clientsList, setClientsList] = useState([]);
   const [filterCategory, setFilterCategory, resetFilterCategory] = usePersistedState('mtcrm_enquiries_category', 'ALL');
   const [newModalOpen, setNewModalOpen] = useState(false);
 
@@ -51,6 +54,14 @@ export function EnquiriesPage() {
     enquiryService.list().then(setEnquiries);
     settingsService.getSettings().then((s) => {
       setDealers(s?.thirdPartyCowFoodDealers || []);
+    });
+    userService.listByGroup().then((u) => {
+      const cls = u?.clients || [];
+      setClientsList(cls);
+      setNewForm((prev) => ({
+        ...prev,
+        clientName: prev.clientName || cls[0]?.name || '',
+      }));
     });
   }, []);
 
@@ -112,6 +123,7 @@ export function EnquiriesPage() {
     };
 
     await enquiryService.decide(approvingItem.id, 'Approved', approvalForm.remarks || 'Approved & Linked', details);
+    toast.success(`Enquiry ${approvingItem.id} approved and linked.`);
     setEnquiries((prev) =>
       prev.map((item) =>
         item.id === approvingItem.id
@@ -132,13 +144,14 @@ export function EnquiriesPage() {
   const handleReject = async (id) => {
     await enquiryService.decide(id, 'Rejected', 'Rejected by approver');
     setEnquiries((prev) => prev.map((e) => (e.id === id ? { ...e, status: 'Rejected' } : e)));
+    toast.info(`Enquiry ${id} rejected.`);
   };
 
   const handleCreate = async (e) => {
     e.preventDefault();
     const created = await enquiryService.create({
       requestedAt: new Date().toISOString().slice(0, 10),
-      clientCode: 'CL-104',
+      clientCode: clientsList.find((c) => c.name === newForm.clientName)?.id,
       clientName: newForm.clientName,
       category: newForm.category,
       itemDetail: newForm.itemDetail,
@@ -148,7 +161,8 @@ export function EnquiriesPage() {
     });
     setEnquiries((prev) => [created, ...prev]);
     setNewModalOpen(false);
-    setNewForm({ clientName: '', category: 'Cow Food', itemDetail: '', amount: '', deductionPlan: '2 Cycles', notes: '' });
+    setNewForm({ clientName: clientsList[0]?.name || '', category: 'Cow Food', itemDetail: '', amount: '', deductionPlan: '2 Cycles', notes: '' });
+    toast.success(`Enquiry ${created.id} submitted.`);
   };
 
   const columns = [
@@ -425,14 +439,29 @@ export function EnquiriesPage() {
         <form onSubmit={handleCreate} className="space-y-4">
           <div>
             <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Farmer / Client</label>
-            <input
-              type="text"
-              required
-              value={newForm.clientName}
-              onChange={(e) => setNewForm({ ...newForm, clientName: e.target.value })}
-              placeholder="e.g. Ramasamy Dairy Farm"
-              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
-            />
+            {clientsList.length > 0 ? (
+              <select
+                required
+                value={newForm.clientName}
+                onChange={(e) => setNewForm({ ...newForm, clientName: e.target.value })}
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
+              >
+                {clientsList.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {c.name} ({c.id})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                required
+                value={newForm.clientName}
+                onChange={(e) => setNewForm({ ...newForm, clientName: e.target.value })}
+                placeholder="e.g. Ramasamy Dairy Farm"
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
+              />
+            )}
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>

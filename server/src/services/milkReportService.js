@@ -1,6 +1,6 @@
 const { Op } = require('sequelize');
 const ApiError = require('../utils/ApiError');
-const { generateCode, resolveByIdOrCode } = require('../utils/lookup');
+const { generateCode, resolveByIdOrCode, resolveClient, resolveCustomer } = require('../utils/lookup');
 const { toNumber, roundMoney, getDayShort, todayISO } = require('../utils/formatters');
 const { recordAudit } = require('./auditService');
 const {
@@ -127,7 +127,7 @@ async function createProcurementLog(payload, editedByUserId) {
     if (existing) return serializeProcurement(existing);
   }
 
-  const client = await resolveByIdOrCode(ClientProfile, payload.clientId || payload.clientCode, 'clientCode');
+  const client = await resolveClient({ ClientProfile, User }, payload);
   const settings = await SystemSettings.findByPk(1);
   const defaultRate = toNumber(settings?.clientInhouseRatePerLiter, 42.5);
 
@@ -224,7 +224,7 @@ async function getSalesLogs(filters = {}) {
 }
 
 async function createSalesLog(payload, createdByUserId) {
-  const customer = await resolveByIdOrCode(Customer, payload.customerId || payload.customerCode, 'customerCode');
+  const customer = await resolveCustomer(Customer, payload);
   const settings = await SystemSettings.findByPk(1);
   const retailRate = toNumber(settings?.retailInhouseRatePerLiter, 54.0);
 
@@ -316,10 +316,258 @@ async function getShrinkageLogs(filters = {}) {
   return logs.map(serializeShrinkage);
 }
 
+async function reconcileShrinkage({ date } = {}, userId) {
+  const latest = await MilkProcurementLog.findOne({ order: [['logDate', 'DESC']], attributes: ['logDate'] });
+  const reconDate = date || latest?.logDate || todayISO();
+
+  const [procLogs, salesLogs, settings] = await Promise.all([
+    MilkProcurementLog.findAll({
+      where: { logDate: reconDate },
+      include: [{ model: Route, as: 'route' }],
+    }),
+    MilkSalesLog.findAll({ where: { saleDate: reconDate } }),
+    SystemSettings.findByPk(1),
+  ]);
+
+  const thresholdPct = toNumber(settings?.shrinkageAlertThresholdPercent, 1.8);
+  const avgRate = toNumber(settings?.clientInhouseRatePerLiter, 42.5);
+
+  const byRoute = new Map();
+  let totalProcured = 0;
+  for (const log of procLogs) {
+    if (!log.routeId) continue;
+    const liters = toNumber(log.totalLiters, 0);
+    totalProcured += liters;
+    const prev = byRoute.get(log.routeId) || { routeId: log.routeId, procuredLiters: 0 };
+    prev.procuredLiters = roundMoney(prev.procuredLiters + liters);
+    byRoute.set(log.routeId, prev);
+  }
+
+  const totalDispatched = roundMoney(salesLogs.reduce((s, x) => s + toNumber(x.dispatchedLiters), 0));
+  const totalAccepted = roundMoney(
+    salesLogs.reduce((s, x) => s + toNumber(x.acceptedLiters || x.dispatchedLiters), 0)
+  );
+
+  const results = [];
+  await sequelize.transaction(async (transaction) => {
+    for (const entry of byRoute.values()) {
+      const share = totalProcured > 0 ? entry.procuredLiters / totalProcured : 0;
+      const dispatchedLiters = roundMoney(totalDispatched > 0 ? totalDispatched * share : entry.procuredLiters);
+      const acceptedLiters = roundMoney(totalAccepted > 0 ? totalAccepted * share : dispatchedLiters);
+      const varianceLiters = roundMoney(Math.max(0, entry.procuredLiters - acceptedLiters));
+      const variancePercent = entry.procuredLiters
+        ? roundMoney((varianceLiters / entry.procuredLiters) * 100)
+        : 0;
+      const lossValue = roundMoney(varianceLiters * avgRate);
+      const status = variancePercent > thresholdPct ? 'ALERT' : 'NORMAL';
+
+      const [record, isNew] = await ShrinkageReconciliation.findOrCreate({
+        where: { reconDate, routeId: entry.routeId },
+        defaults: {
+          reconCode: generateCode('SH'),
+          reconDate,
+          routeId: entry.routeId,
+          procuredLiters: entry.procuredLiters,
+          dispatchedLiters,
+          acceptedLiters,
+          varianceLiters,
+          variancePercent,
+          avgRate,
+          lossValue,
+          status,
+        },
+        transaction,
+      });
+
+      if (!isNew) {
+        await record.update(
+          {
+            procuredLiters: entry.procuredLiters,
+            dispatchedLiters,
+            acceptedLiters,
+            varianceLiters,
+            variancePercent,
+            avgRate,
+            lossValue,
+            status,
+          },
+          { transaction }
+        );
+      }
+      results.push(record);
+    }
+
+    await recordAudit({
+      entityType: 'ShrinkageReconciliation',
+      entityId: reconDate,
+      action: 'RECONCILE',
+      editedByUserId: userId,
+      newValue: { reconDate, routesProcessed: results.length },
+      transaction,
+    });
+  });
+
+  return getShrinkageLogs({ date: reconDate });
+}
+
+async function getDispatchBalance({ date } = {}) {
+  const latestProc = await MilkProcurementLog.findOne({ order: [['logDate', 'DESC']], attributes: ['logDate'] });
+  const targetDate = date || latestProc?.logDate || todayISO();
+
+  const [procLogs, salesLogs, mainFactory] = await Promise.all([
+    MilkProcurementLog.findAll({ where: { logDate: targetDate } }),
+    MilkSalesLog.findAll({
+      where: { saleDate: targetDate },
+      include: [{ model: Customer, as: 'customer', attributes: ['id', 'customerCode', 'name', 'isMainFactory', 'factoryRatePerLiter'] }],
+    }),
+    Customer.findOne({ where: { buyerType: 'FACTORY', isMainFactory: true, status: 'ACTIVE' } }),
+  ]);
+
+  const totalCollectedLiters = roundMoney(
+    procLogs.reduce((sum, l) => sum + toNumber(l.totalLiters), 0)
+  );
+
+  const retailCustomerLiters = roundMoney(
+    salesLogs
+      .filter((s) => s.buyerType === 'RETAIL_CUSTOMER')
+      .reduce((sum, s) => sum + toNumber(s.acceptedLiters || s.dispatchedLiters), 0)
+  );
+
+  const otherFactoryLiters = roundMoney(
+    salesLogs
+      .filter((s) => s.buyerType === 'FACTORY' && !s.customer?.isMainFactory)
+      .reduce((sum, s) => sum + toNumber(s.acceptedLiters || s.dispatchedLiters), 0)
+  );
+
+  const mainFactoryLitersLogged = roundMoney(
+    salesLogs
+      .filter((s) => s.buyerType === 'FACTORY' && s.customer?.isMainFactory)
+      .reduce((sum, s) => sum + toNumber(s.acceptedLiters || s.dispatchedLiters), 0)
+  );
+
+  const balanceForMainFactoryLiters = roundMoney(
+    Math.max(0, totalCollectedLiters - retailCustomerLiters - otherFactoryLiters)
+  );
+
+  return {
+    date: targetDate,
+    totalCollectedLiters,
+    retailCustomerLiters,
+    otherFactoryLiters,
+    mainFactoryLitersLogged,
+    balanceForMainFactoryLiters,
+    mainFactory: mainFactory
+      ? {
+          id: mainFactory.customerCode,
+          name: mainFactory.name,
+          ratePerLiter: toNumber(mainFactory.factoryRatePerLiter, 49.5),
+        }
+      : null,
+  };
+}
+
+async function dispatchBalanceToMainFactory({ date, tankerNo = 'Main Factory Tanker' } = {}, userId) {
+  const balance = await getDispatchBalance({ date });
+  if (!balance.mainFactory) {
+    throw ApiError.badRequest('No Main Factory is configured. Enable "Main Factory" on a Factory in Customer Management.');
+  }
+  if (balance.balanceForMainFactoryLiters <= 0) {
+    throw ApiError.badRequest(`No remaining milk balance to send for ${balance.date}`);
+  }
+
+  const customer = await Customer.findOne({ where: { customerCode: balance.mainFactory.id } });
+  const ratePerLiter = toNumber(customer.factoryRatePerLiter, 49.5);
+  const liters = balance.balanceForMainFactoryLiters;
+  const invoiceAmount = roundMoney(liters * ratePerLiter);
+
+  const sale = await sequelize.transaction(async (transaction) => {
+    const existing = await MilkSalesLog.findOne({
+      where: { saleDate: balance.date, customerId: customer.id },
+      transaction,
+    });
+
+    if (existing) {
+      const diffAmount = roundMoney(invoiceAmount - toNumber(existing.invoiceAmount));
+      await existing.update(
+        {
+          dispatchedLiters: liters,
+          acceptedLiters: liters,
+          ratePerLiter,
+          invoiceAmount,
+          tankerOrVehicleNo: tankerNo || existing.tankerOrVehicleNo,
+        },
+        { transaction }
+      );
+      if (existing.paymentMode === 'CREDIT' && diffAmount !== 0) {
+        await customer.update(
+          { outstandingReceivable: roundMoney(Math.max(0, toNumber(customer.outstandingReceivable) + diffAmount)) },
+          { transaction }
+        );
+      }
+      await recordAudit({
+        entityType: 'MilkSalesLog',
+        entityId: existing.saleCode || existing.id,
+        action: 'DISPATCH_MAIN_FACTORY_BALANCE',
+        editedByUserId: userId,
+        newValue: { date: balance.date, liters, invoiceAmount },
+        transaction,
+      });
+      return existing;
+    }
+
+    const created = await MilkSalesLog.create(
+      {
+        saleCode: generateCode('SL'),
+        saleDate: balance.date,
+        customerId: customer.id,
+        buyerType: 'FACTORY',
+        channel: 'FACTORY_TANKER',
+        shift: 'FULL_DAY',
+        tankerOrVehicleNo: tankerNo,
+        dispatchedLiters: liters,
+        acceptedLiters: liters,
+        ratePerLiter,
+        invoiceAmount,
+        paymentMode: 'CREDIT',
+        status: 'VERIFIED',
+      },
+      { transaction }
+    );
+
+    await customer.update(
+      { outstandingReceivable: roundMoney(toNumber(customer.outstandingReceivable) + invoiceAmount) },
+      { transaction }
+    );
+
+    await recordAudit({
+      entityType: 'MilkSalesLog',
+      entityId: created.saleCode,
+      action: 'DISPATCH_MAIN_FACTORY_BALANCE',
+      editedByUserId: userId,
+      newValue: { date: balance.date, liters, invoiceAmount },
+      transaction,
+    });
+
+    return created;
+  });
+
+  const hydrated = await MilkSalesLog.findByPk(sale.id, {
+    include: [{ model: Customer, as: 'customer', attributes: ['name', 'customerCode'] }],
+  });
+
+  return {
+    allocation: await getDispatchBalance({ date: balance.date }),
+    sale: serializeSale(hydrated),
+  };
+}
+
 module.exports = {
   getProcurementLogs,
   createProcurementLog,
   getSalesLogs,
   createSalesLog,
   getShrinkageLogs,
+  reconcileShrinkage,
+  getDispatchBalance,
+  dispatchBalanceToMainFactory,
 };

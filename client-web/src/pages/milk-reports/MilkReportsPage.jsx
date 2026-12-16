@@ -13,8 +13,9 @@ import {
   Scale,
   Sun,
 } from 'lucide-react';
-import { milkReportService, ROUTE_OPTIONS, settingsService } from '../../api';
+import { milkReportService, ROUTE_OPTIONS, settingsService, userService } from '../../api';
 import { Button, Modal, SortableTh } from '../../components/ui';
+import { useToast } from '../../context';
 import { usePermission, usePersistedState, useTableSort } from '../../hooks';
 import { exportToExcel, formatCurrency, formatDateShort, formatLiters, getTodayISODate } from '../../utils';
 
@@ -50,10 +51,16 @@ function getWeekdayShort(dateStr) {
 
 export function MilkReportsPage() {
   const { canCreate } = usePermission('milk_reports');
+  const toast = useToast();
   const [activeTab, setActiveTab] = usePersistedState('mtcrm_mr_tab', 'procurement');
   const [procurementLogs, setProcurementLogs] = useState([]);
   const [salesLogs, setSalesLogs] = useState([]);
   const [shrinkageLogs, setShrinkageLogs] = useState([]);
+  const [clientsList, setClientsList] = useState([]);
+  const [customersList, setCustomersList] = useState([]);
+  const [routeOptions, setRouteOptions] = useState(ROUTE_OPTIONS);
+  const [dispatchBalance, setDispatchBalance] = useState(null);
+  const [dispatchingMain, setDispatchingMain] = useState(false);
   const [clientInhouseRate, setClientInhouseRate] = useState(42.5);
 
   const todayISO = useMemo(() => getTodayISODate(), []);
@@ -102,10 +109,35 @@ export function MilkReportsPage() {
     buyerType: 'Factory',
   });
 
+  const loadDispatchBalance = (targetDate) => {
+    milkReportService
+      .getDispatchBalance(targetDate || undefined)
+      .then(setDispatchBalance)
+      .catch(() => {});
+  };
+
+  useEffect(() => {
+    loadDispatchBalance(fromDate);
+  }, [fromDate]);
+
   useEffect(() => {
     milkReportService.getProcurementLogs().then(setProcurementLogs);
     milkReportService.getSalesLogs().then(setSalesLogs);
     milkReportService.getShrinkageLogs().then(setShrinkageLogs);
+    loadDispatchBalance(fromDate);
+    userService.listByGroup().then((u) => {
+      const cls = u?.clients || [];
+      const custs = u?.customers || [];
+      setClientsList(cls);
+      setCustomersList(custs);
+      if (Array.isArray(u?.routes) && u.routes.length > 0) {
+        setRouteOptions(u.routes);
+      }
+      setFormState((p) => ({
+        ...p,
+        partyName: p.partyName || cls[0]?.name || '',
+      }));
+    });
     settingsService.getSettings().then((s) => {
       if (s?.cycleRules?.clientInhouseRatePerLiter != null) {
         setClientInhouseRate(Number(s.cycleRules.clientInhouseRatePerLiter));
@@ -286,10 +318,11 @@ export function MilkReportsPage() {
     if (activeTab === 'procurement') {
       const mL = Number(formState.morningLiters || 0);
       const eL = Number(formState.eveningLiters || 0);
+      const matchedClient = clientsList.find((c) => c.name === formState.partyName);
       const created = await milkReportService.createProcurementLog({
         date: formState.date,
         day: getWeekdayShort(formState.date),
-        clientCode: 'F-NEW',
+        clientCode: matchedClient?.id,
         clientName: formState.partyName,
         route: formState.routeOrTanker,
         morningLiters: mL,
@@ -298,11 +331,15 @@ export function MilkReportsPage() {
         status: 'Verified',
       });
       setProcurementLogs((prev) => [created, ...prev]);
+      loadDispatchBalance(formState.date);
+      toast.success('Milk procurement entry logged.');
     } else {
       const liters = Number(formState.morningLiters || 0);
+      const matchedCust = customersList.find((c) => c.name === formState.partyName);
       const created = await milkReportService.createSalesLog({
         date: formState.date,
         buyerType: formState.buyerType,
+        customerCode: matchedCust?.id,
         buyerName: formState.partyName,
         tankerNo: formState.routeOrTanker,
         dispatchedLiters: liters,
@@ -314,6 +351,8 @@ export function MilkReportsPage() {
         status: 'Verified',
       });
       setSalesLogs((prev) => [created, ...prev]);
+      loadDispatchBalance(formState.date);
+      toast.success('Milk sale / dispatch logged.');
     }
     setModalOpen(false);
     setFormState((p) => ({ ...p, partyName: '' }));
@@ -535,7 +574,7 @@ export function MilkReportsPage() {
                   className="appearance-none pl-3 pr-7 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
                 >
                   <option value="ALL">All Routes (North Meadow, Kaveri Valley, Green Ridge...)</option>
-                  {ROUTE_OPTIONS.filter((r) => r !== 'Head Office').map((rt) => (
+                  {routeOptions.filter((r) => r !== 'Head Office').map((rt) => (
                     <option key={rt} value={rt}>
                       {rt}
                     </option>
@@ -616,7 +655,7 @@ export function MilkReportsPage() {
                         className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] cursor-pointer"
                       >
                         <option value="ALL">All Routes</option>
-                        {ROUTE_OPTIONS.filter((r) => r !== 'Head Office').map((rt) => (
+                        {routeOptions.filter((r) => r !== 'Head Office').map((rt) => (
                           <option key={rt} value={rt}>
                             {rt}
                           </option>
@@ -702,6 +741,20 @@ export function MilkReportsPage() {
               <Button size="sm" onClick={() => setModalOpen(true)}>
                 <Plus className="w-3.5 h-3.5" />
                 {activeTab === 'procurement' ? 'Log Intake' : 'Log Sale'}
+              </Button>
+            )}
+            {canCreate && activeTab === 'shrinkage' && (
+              <Button
+                size="sm"
+                onClick={async () => {
+                  await milkReportService.reconcileShrinkage(fromDate);
+                  const fresh = await milkReportService.getShrinkageLogs();
+                  setShrinkageLogs(fresh || []);
+                  toast.success('Shrinkage reconciliation updated.');
+                }}
+              >
+                <Scale className="w-3.5 h-3.5" />
+                Reconcile Shrinkage
               </Button>
             )}
           </div>
@@ -790,8 +843,63 @@ export function MilkReportsPage() {
 
         {/* TAB 2: Customer Sales & Factory Dispatch Table */}
         {activeTab === 'sales' && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+          <div className="space-y-4">
+            {dispatchBalance && (
+              <div className="mx-4 mt-4 p-4 rounded-2xl bg-[var(--color-pasture-50)] dark:bg-[var(--color-pasture-900)]/30 border border-[var(--color-pasture-200)] dark:border-[var(--color-pasture-700)] flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <div>
+                    <div className="text-[11px] text-[var(--text-muted)]">Collected ({formatDateShort(dispatchBalance.date)})</div>
+                    <div className="text-sm font-extrabold text-[var(--text-primary)]">{dispatchBalance.totalCollectedLiters.toFixed(1)} L</div>
+                  </div>
+                  <span className="font-bold text-[var(--text-muted)]">−</span>
+                  <div>
+                    <div className="text-[11px] text-[var(--text-muted)]">Retail Customers</div>
+                    <div className="text-sm font-bold text-amber-700 dark:text-amber-300">{dispatchBalance.retailCustomerLiters.toFixed(1)} L</div>
+                  </div>
+                  <span className="font-bold text-[var(--text-muted)]">−</span>
+                  <div>
+                    <div className="text-[11px] text-[var(--text-muted)]">Other Factories</div>
+                    <div className="text-sm font-bold text-sky-700 dark:text-sky-300">{dispatchBalance.otherFactoryLiters.toFixed(1)} L</div>
+                  </div>
+                  <span className="font-bold text-[var(--text-muted)]">=</span>
+                  <div>
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      Balance → {dispatchBalance.mainFactory ? dispatchBalance.mainFactory.name : 'Main Factory'}
+                    </div>
+                    <div className="text-base font-extrabold text-[#2D6A4F] dark:text-[#52B788]">
+                      {dispatchBalance.balanceForMainFactoryLiters.toFixed(1)} L
+                    </div>
+                  </div>
+                </div>
+
+                {canCreate && dispatchBalance.mainFactory && (
+                  <Button
+                    size="sm"
+                    loading={dispatchingMain}
+                    disabled={dispatchBalance.balanceForMainFactoryLiters <= 0}
+                    onClick={async () => {
+                      setDispatchingMain(true);
+                      try {
+                        const res = await milkReportService.dispatchMainFactory({ date: dispatchBalance.date });
+                        setDispatchBalance(res.allocation);
+                        const freshSales = await milkReportService.getSalesLogs();
+                        setSalesLogs(freshSales || []);
+                        toast.success(
+                          `Sent remaining ${res.sale.acceptedLiters} L to Main Factory (${dispatchBalance.mainFactory.name}).`
+                        );
+                      } finally {
+                        setDispatchingMain(false);
+                      }
+                    }}
+                  >
+                    Send Balance ({dispatchBalance.balanceForMainFactoryLiters.toFixed(1)} L) to Main Factory
+                  </Button>
+                )}
+              </div>
+            )}
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-surface-muted)]/50 text-[11px] font-semibold text-[var(--text-secondary)] whitespace-nowrap">
                   <SortableTh label="Dispatch ID" sortKey="id" sortConfig={sortConfig} onSort={requestSort} className="px-4 py-3" />
@@ -849,6 +957,7 @@ export function MilkReportsPage() {
                 </tr>
               </tfoot>
             </table>
+            </div>
           </div>
         )}
 
@@ -952,7 +1061,7 @@ export function MilkReportsPage() {
                   onChange={(e) => setFormState({ ...formState, routeOrTanker: e.target.value })}
                   className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
                 >
-                  {ROUTE_OPTIONS.filter((r) => r !== 'Head Office').map((r) => (
+                  {routeOptions.filter((r) => r !== 'Head Office').map((r) => (
                     <option key={r} value={r}>
                       {r}
                     </option>
@@ -975,14 +1084,59 @@ export function MilkReportsPage() {
             <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
               {activeTab === 'procurement' ? 'Client / Farmer Name' : 'Factory / Customer Name'}
             </label>
-            <input
-              type="text"
-              required
-              value={formState.partyName}
-              onChange={(e) => setFormState({ ...formState, partyName: e.target.value })}
-              placeholder={activeTab === 'procurement' ? 'e.g. Ramesh Patel (F-102)' : 'e.g. Aavin Chilling Plant'}
-              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
-            />
+            {activeTab === 'procurement' && clientsList.length > 0 ? (
+              <select
+                required
+                value={formState.partyName}
+                onChange={(e) => {
+                  const cl = clientsList.find((c) => c.name === e.target.value);
+                  setFormState({
+                    ...formState,
+                    partyName: e.target.value,
+                    routeOrTanker: cl?.route || formState.routeOrTanker,
+                  });
+                }}
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
+              >
+                <option value="">Select Farmer / Client</option>
+                {clientsList.map((c) => (
+                  <option key={c.id} value={c.name}>
+                    {c.name} ({c.id})
+                  </option>
+                ))}
+              </select>
+            ) : activeTab !== 'procurement' && customersList.length > 0 ? (
+              <select
+                required
+                value={formState.partyName}
+                onChange={(e) => {
+                  const cust = customersList.find((c) => c.name === e.target.value);
+                  setFormState({
+                    ...formState,
+                    partyName: e.target.value,
+                    buyerType: cust?.type || formState.buyerType,
+                    ratePerLiter: cust?.factoryRatePerLiter != null ? String(cust.factoryRatePerLiter) : formState.ratePerLiter,
+                  });
+                }}
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
+              >
+                <option value="">Select Factory / Customer</option>
+                {customersList.map((cu) => (
+                  <option key={cu.id} value={cu.name}>
+                    {cu.name} ({cu.type})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                required
+                value={formState.partyName}
+                onChange={(e) => setFormState({ ...formState, partyName: e.target.value })}
+                placeholder={activeTab === 'procurement' ? 'e.g. Ramasamy Dairy Farm' : 'e.g. Aavin Regional Chilling Plant'}
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
+              />
+            )}
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">

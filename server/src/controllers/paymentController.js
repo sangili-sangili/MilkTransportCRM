@@ -6,9 +6,14 @@ const listSettlements = asyncHandler(async (req, res) => {
   res.status(200).json(data);
 });
 
+const generateSettlements = asyncHandler(async (req, res) => {
+  const result = await paymentService.generateSettlements(req.body || {}, req.user.id);
+  res.status(201).json(result);
+});
+
 const markPaid = asyncHandler(async (req, res) => {
   const result = await paymentService.markPaid(req.params.id, req.body || {}, req.user.id);
   res.status(200).json(result);
 });
 
-module.exports = { listSettlements, markPaid };
+module.exports = { listSettlements, generateSettlements, markPaid };

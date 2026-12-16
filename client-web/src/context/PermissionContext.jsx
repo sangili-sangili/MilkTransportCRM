@@ -1,45 +1,57 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { INITIAL_ROLES, MENU_DEFINITIONS, rbacService } from '../api';
+import { MENU_DEFINITIONS, rbacService } from '../api';
 import { useAuth } from './AuthContext';
 
 const PermissionContext = createContext(null);
 
 export function PermissionProvider({ children }) {
-  const { user } = useAuth();
-  const [roles, setRoles] = useState(INITIAL_ROLES);
+  const { user, isAuthenticated } = useAuth();
+  const [roles, setRoles] = useState([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      setRoles([]);
+      setLoading(false);
+      return;
+    }
+
     let active = true;
     setLoading(true);
     rbacService
       .getRoles()
       .then((data) => {
-        if (active && Array.isArray(data) && data.length > 0) {
+        if (active && Array.isArray(data)) {
           setRoles(data);
         }
+      })
+      .catch(() => {
+        if (active) setRoles([]);
       })
       .finally(() => {
         if (active) setLoading(false);
       });
+
     return () => {
       active = false;
     };
-  }, []);
+  }, [isAuthenticated]);
 
   const currentRole = useMemo(() => {
-    const roleName = user?.role || 'ADMIN';
-    return roles.find((r) => r.name === roleName) || null;
+    if (!user?.role) return null;
+    return roles.find((r) => r.name === user.role) || null;
   }, [roles, user?.role]);
 
   const can = useCallback(
     (menuKey, action = 'view') => {
-      if (!currentRole?.permissions) return false;
-      const menuPerm = currentRole.permissions[menuKey];
-      if (!menuPerm) return false;
-      return Boolean(menuPerm[action]);
+      const permissionsSource = currentRole?.permissions || user?.permissions;
+      if (permissionsSource?.[menuKey]) {
+        return Boolean(permissionsSource[menuKey][action]);
+      }
+      if (user?.role === 'ADMIN') return true;
+      return false;
     },
-    [currentRole]
+    [currentRole, user?.permissions, user?.role]
   );
 
   const visibleMenus = useMemo(() => {
@@ -47,14 +59,12 @@ export function PermissionProvider({ children }) {
   }, [can]);
 
   const updateRolePermissions = useCallback(async (roleId, updatedPermissions) => {
-    await rbacService.updateRolePermissions(roleId, updatedPermissions);
+    const saved = await rbacService.updateRolePermissions(roleId, updatedPermissions);
     setRoles((prev) =>
-      prev.map((r) => (r.id === roleId ? { ...r, permissions: updatedPermissions } : r))
+      prev.map((r) =>
+        r.id === roleId ? { ...r, permissions: saved?.permissions || updatedPermissions } : r
+      )
     );
-  }, []);
-
-  const addRole = useCallback((newRole) => {
-    setRoles((prev) => [...prev, newRole]);
   }, []);
 
   return (
@@ -66,7 +76,6 @@ export function PermissionProvider({ children }) {
         loading,
         can,
         updateRolePermissions,
-        addRole,
       }}
     >
       {children}

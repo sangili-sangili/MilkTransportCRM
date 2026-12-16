@@ -13,9 +13,18 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
-import { ROUTE_OPTIONS } from '../../api';
+import { ROUTE_OPTIONS, userService } from '../../api';
 import { Badge, Button, Drawer, Modal } from '../../components/ui';
-import { usePermissionContext } from '../../context';
+import { usePermissionContext, useToast } from '../../context';
+import {
+  onlyDigits,
+  onlyPhoneDigits,
+  sanitizeAlnumUpper,
+  sanitizeEmailInput,
+  sanitizeOrgName,
+  sanitizePersonName,
+  STRICT_EMAIL_REGEX,
+} from '../../utils';
 
 const EMPTY_STAFF_FORM = {
   name: '',
@@ -39,9 +48,9 @@ const EMPTY_STAFF_FORM = {
 function staffToForm(staff) {
   if (!staff) return { ...EMPTY_STAFF_FORM };
   return {
-    name: staff.name || '',
-    email: staff.email || '',
-    phone: staff.phone || '',
+    name: sanitizePersonName(staff.name || ''),
+    email: sanitizeEmailInput(staff.email || ''),
+    phone: onlyPhoneDigits(staff.phone || ''),
     role: staff.role || 'STAFF',
     routes: Array.isArray(staff.routes)
       ? staff.routes
@@ -50,15 +59,15 @@ function staffToForm(staff) {
         : [],
     status: staff.status || 'Active',
     joinedDate: staff.joinedDate || new Date().toISOString().slice(0, 10),
-    aadhaarNumber: staff.kyc?.aadhaarNumber || '',
-    panNumber: staff.kyc?.panNumber || '',
-    drivingLicense: staff.kyc?.drivingLicense || '',
-    emergencyContact: staff.kyc?.emergencyContact || '',
-    address: staff.kyc?.address || '',
-    accountNumber: staff.bank?.accountNumber || '',
-    bankName: staff.bank?.bankName || '',
-    ifscCode: staff.bank?.ifscCode || '',
-    upiId: staff.bank?.upiId || '',
+    aadhaarNumber: onlyDigits(staff.kyc?.aadhaarNumber || '', 12),
+    panNumber: sanitizeAlnumUpper(staff.kyc?.panNumber || '', 10),
+    drivingLicense: (staff.kyc?.drivingLicense || '').toUpperCase().slice(0, 50),
+    emergencyContact: sanitizeOrgName(staff.kyc?.emergencyContact || '', 120),
+    address: (staff.kyc?.address || '').slice(0, 500),
+    accountNumber: onlyDigits(staff.bank?.accountNumber || '', 20),
+    bankName: sanitizeOrgName(staff.bank?.bankName || '', 100),
+    ifscCode: sanitizeAlnumUpper(staff.bank?.ifscCode || '', 11),
+    upiId: (staff.bank?.upiId || '').slice(0, 100),
   };
 }
 
@@ -89,7 +98,19 @@ function formToStaffPayload(form) {
 
 function MultiRouteSelect({ selectedRoutes, onChange }) {
   const [open, setOpen] = useState(false);
+  const [availableRoutes, setAvailableRoutes] = useState(ROUTE_OPTIONS);
   const containerRef = useRef(null);
+
+  useEffect(() => {
+    userService
+      .listByGroup()
+      .then((u) => {
+        if (Array.isArray(u?.routes) && u.routes.length > 0) {
+          setAvailableRoutes(u.routes);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const handleOutside = (e) => {
@@ -155,12 +176,12 @@ function MultiRouteSelect({ selectedRoutes, onChange }) {
         <div className="absolute z-30 mt-1.5 w-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-xl shadow-xl overflow-hidden">
           <div className="flex items-center justify-between px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface-muted)]/60 text-[11px]">
             <span className="font-semibold text-[var(--text-secondary)]">
-              {selectedRoutes.length} of {ROUTE_OPTIONS.length} selected
+              {selectedRoutes.length} of {availableRoutes.length} selected
             </span>
             <div className="flex gap-2">
               <button
                 type="button"
-                onClick={() => onChange([...ROUTE_OPTIONS])}
+                onClick={() => onChange([...availableRoutes])}
                 className="text-[var(--accent-primary)] font-semibold hover:underline cursor-pointer"
               >
                 Select All
@@ -175,7 +196,7 @@ function MultiRouteSelect({ selectedRoutes, onChange }) {
             </div>
           </div>
           <div className="max-h-48 overflow-y-auto p-1.5 space-y-0.5">
-            {ROUTE_OPTIONS.map((route) => {
+            {availableRoutes.map((route) => {
               const checked = selectedRoutes.includes(route);
               return (
                 <button
@@ -210,6 +231,7 @@ function MultiRouteSelect({ selectedRoutes, onChange }) {
 
 export function StaffFormModal({ open, onClose, onSave, editingStaff }) {
   const { roles } = usePermissionContext();
+  const toast = useToast();
   const [form, setForm] = useState(EMPTY_STAFF_FORM);
 
   useEffect(() => {
@@ -222,6 +244,14 @@ export function StaffFormModal({ open, onClose, onSave, editingStaff }) {
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (form.phone.length !== 10) {
+      toast.error('Phone number must be exactly 10 digits.');
+      return;
+    }
+    if (form.email && !STRICT_EMAIL_REGEX.test(form.email.trim())) {
+      toast.error('Please enter a valid email address (e.g. name@gmail.com).');
+      return;
+    }
     onSave(formToStaffPayload(form), editingStaff?.id);
   };
 
@@ -247,20 +277,29 @@ export function StaffFormModal({ open, onClose, onSave, editingStaff }) {
               <input
                 type="text"
                 required
+                minLength={2}
+                maxLength={120}
+                pattern="[A-Za-z\s.]{2,120}"
+                title="Only letters, spaces, and dots are allowed"
                 value={form.name}
-                onChange={(e) => setField('name', e.target.value)}
+                onChange={(e) => setField('name', sanitizePersonName(e.target.value))}
                 placeholder="e.g. Karthik Velan"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Phone Number *</label>
+              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Phone Number (10 Digits) *</label>
               <input
-                type="text"
+                type="tel"
+                inputMode="numeric"
                 required
+                minLength={10}
+                maxLength={10}
+                pattern="[0-9]{10}"
+                title="Enter exactly 10 digits (numbers only)"
                 value={form.phone}
-                onChange={(e) => setField('phone', e.target.value)}
-                placeholder="e.g. 98422 11001"
+                onChange={(e) => setField('phone', onlyPhoneDigits(e.target.value))}
+                placeholder="e.g. 9842211001"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
               />
             </div>
@@ -268,8 +307,11 @@ export function StaffFormModal({ open, onClose, onSave, editingStaff }) {
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Work Email</label>
               <input
                 type="email"
+                maxLength={150}
+                pattern="[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,6}"
+                title="Enter a valid email (e.g. name@domain.com)"
                 value={form.email}
-                onChange={(e) => setField('email', e.target.value)}
+                onChange={(e) => setField('email', sanitizeEmailInput(e.target.value))}
                 placeholder="staff@milktransportcrm.in"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
               />
@@ -330,10 +372,15 @@ export function StaffFormModal({ open, onClose, onSave, editingStaff }) {
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Aadhaar Number *</label>
               <input
                 type="text"
+                inputMode="numeric"
                 required
+                minLength={12}
+                maxLength={12}
+                pattern="[0-9]{12}"
+                title="Enter exactly 12 digits (numbers only)"
                 value={form.aadhaarNumber}
-                onChange={(e) => setField('aadhaarNumber', e.target.value)}
-                placeholder="XXXX XXXX XXXX"
+                onChange={(e) => setField('aadhaarNumber', onlyDigits(e.target.value, 12))}
+                placeholder="12-digit Aadhaar number"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
               />
             </div>
@@ -341,8 +388,12 @@ export function StaffFormModal({ open, onClose, onSave, editingStaff }) {
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">PAN Number</label>
               <input
                 type="text"
+                minLength={10}
+                maxLength={10}
+                pattern="[A-Za-z]{5}[0-9]{4}[A-Za-z]"
+                title="Format: ABCDE1234F (10 characters)"
                 value={form.panNumber}
-                onChange={(e) => setField('panNumber', e.target.value)}
+                onChange={(e) => setField('panNumber', sanitizeAlnumUpper(e.target.value, 10))}
                 placeholder="ABCDE1234F"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm uppercase"
               />
@@ -351,8 +402,9 @@ export function StaffFormModal({ open, onClose, onSave, editingStaff }) {
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Driving License No.</label>
               <input
                 type="text"
+                maxLength={50}
                 value={form.drivingLicense}
-                onChange={(e) => setField('drivingLicense', e.target.value)}
+                onChange={(e) => setField('drivingLicense', e.target.value.toUpperCase().slice(0, 50))}
                 placeholder="TN-38-20200012345"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm uppercase"
               />
@@ -361,8 +413,9 @@ export function StaffFormModal({ open, onClose, onSave, editingStaff }) {
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Emergency Contact</label>
               <input
                 type="text"
+                maxLength={120}
                 value={form.emergencyContact}
-                onChange={(e) => setField('emergencyContact', e.target.value)}
+                onChange={(e) => setField('emergencyContact', sanitizeOrgName(e.target.value, 120))}
                 placeholder="Name & Phone"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
               />
@@ -373,6 +426,7 @@ export function StaffFormModal({ open, onClose, onSave, editingStaff }) {
             <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Residential Address</label>
             <textarea
               rows={2}
+              maxLength={500}
               value={form.address}
               onChange={(e) => setField('address', e.target.value)}
               placeholder="Door No, Street, Village / City, Pincode"
@@ -393,9 +447,14 @@ export function StaffFormModal({ open, onClose, onSave, editingStaff }) {
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Bank Account Number *</label>
               <input
                 type="text"
+                inputMode="numeric"
                 required
+                minLength={6}
+                maxLength={20}
+                pattern="[0-9]{6,20}"
+                title="Bank account number must be 6–20 digits"
                 value={form.accountNumber}
-                onChange={(e) => setField('accountNumber', e.target.value)}
+                onChange={(e) => setField('accountNumber', onlyDigits(e.target.value, 20))}
                 placeholder="e.g. 50100294817263"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
               />
@@ -405,8 +464,10 @@ export function StaffFormModal({ open, onClose, onSave, editingStaff }) {
               <input
                 type="text"
                 required
+                minLength={2}
+                maxLength={100}
                 value={form.bankName}
-                onChange={(e) => setField('bankName', e.target.value)}
+                onChange={(e) => setField('bankName', sanitizeOrgName(e.target.value, 100))}
                 placeholder="e.g. HDFC Bank / SBI"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
               />
@@ -416,8 +477,12 @@ export function StaffFormModal({ open, onClose, onSave, editingStaff }) {
               <input
                 type="text"
                 required
+                minLength={11}
+                maxLength={11}
+                pattern="[A-Za-z]{4}0[A-Za-z0-9]{6}"
+                title="11-character IFSC Code (e.g. HDFC0001245)"
                 value={form.ifscCode}
-                onChange={(e) => setField('ifscCode', e.target.value)}
+                onChange={(e) => setField('ifscCode', sanitizeAlnumUpper(e.target.value, 11))}
                 placeholder="e.g. HDFC0001245"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm uppercase"
               />
@@ -426,6 +491,7 @@ export function StaffFormModal({ open, onClose, onSave, editingStaff }) {
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">UPI ID (Optional)</label>
               <input
                 type="text"
+                maxLength={100}
                 value={form.upiId}
                 onChange={(e) => setField('upiId', e.target.value)}
                 placeholder="e.g. name@oksbi"

@@ -21,4 +21,21 @@ const deleteUser = asyncHandler(async (req, res) => {
   res.status(200).json(result);
 });
 
-module.exports = { listByGroup, createUser, updateUser, deleteUser };
+const listCustomerPayments = asyncHandler(async (req, res) => {
+  const rows = await userService.listCustomerPayments(req.params.id);
+  res.status(200).json(rows);
+});
+
+const recordCustomerPayment = asyncHandler(async (req, res) => {
+  const result = await userService.recordCustomerPayment(req.params.id, req.body || {}, req.user.id);
+  res.status(201).json(result);
+});
+
+module.exports = {
+  listByGroup,
+  createUser,
+  updateUser,
+  deleteUser,
+  listCustomerPayments,
+  recordCustomerPayment,
+};

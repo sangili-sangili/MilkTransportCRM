@@ -13,7 +13,15 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Badge, Button, Drawer, Modal } from '../../components/ui';
-import { formatCurrency, formatLiters } from '../../utils';
+import { useToast } from '../../context';
+import {
+  formatCurrency,
+  formatLiters,
+  onlyDigits,
+  onlyPhoneDigits,
+  sanitizeAlnumUpper,
+  sanitizeOrgName,
+} from '../../utils';
 
 const EMPTY_CLIENT_FORM = {
   name: '',
@@ -22,7 +30,6 @@ const EMPTY_CLIENT_FORM = {
   assignedStaffId: '',
   cowsCount: '12',
   cycle: '15_DAY',
-  avgDailyLiters: '150',
   ratePerLiter: '45',
   status: 'Active',
   accountNumber: '',
@@ -36,8 +43,8 @@ const EMPTY_CLIENT_FORM = {
 const EMPTY_CUSTOMER_FORM = {
   name: '',
   type: 'Factory',
+  isMainFactory: false,
   phone: '',
-  dailyCommitmentL: '1000',
   factoryRatePerLiter: '49.5',
   creditTerms: '15 Days',
   status: 'Active',
@@ -49,27 +56,27 @@ const EMPTY_CUSTOMER_FORM = {
 };
 
 export function ClientFormModal({ open, onClose, onSave, editingClient, staffList = [] }) {
+  const toast = useToast();
   const [form, setForm] = useState(EMPTY_CLIENT_FORM);
 
   useEffect(() => {
     if (!open) return;
     if (editingClient) {
       setForm({
-        name: editingClient.name || '',
-        village: editingClient.village || '',
-        phone: editingClient.phone || '',
+        name: sanitizeOrgName(editingClient.name || '', 120),
+        village: sanitizeOrgName(editingClient.village || '', 120),
+        phone: onlyPhoneDigits(editingClient.phone || ''),
         assignedStaffId: editingClient.assignedStaffId || '',
         cowsCount: String(editingClient.cowsCount ?? 10),
         cycle: editingClient.cycle || '15_DAY',
-        avgDailyLiters: String(editingClient.avgDailyLiters ?? 120),
         ratePerLiter: String(editingClient.ratePerLiter ?? 45),
         status: editingClient.status || 'Active',
-        accountNumber: editingClient.bank?.accountNumber || '',
-        bankName: editingClient.bank?.bankName || '',
-        ifscCode: editingClient.bank?.ifscCode || '',
-        upiId: editingClient.bank?.upiId || '',
-        aadhaarNumber: editingClient.kyc?.aadhaarNumber || '',
-        address: editingClient.kyc?.address || '',
+        accountNumber: onlyDigits(editingClient.bank?.accountNumber || '', 20),
+        bankName: sanitizeOrgName(editingClient.bank?.bankName || '', 100),
+        ifscCode: sanitizeAlnumUpper(editingClient.bank?.ifscCode || '', 11),
+        upiId: (editingClient.bank?.upiId || '').slice(0, 100),
+        aadhaarNumber: onlyDigits(editingClient.kyc?.aadhaarNumber || '', 12),
+        address: (editingClient.kyc?.address || '').slice(0, 500),
       });
     } else {
       setForm(EMPTY_CLIENT_FORM);
@@ -80,9 +87,11 @@ export function ClientFormModal({ open, onClose, onSave, editingClient, staffLis
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    const avgL = Number(form.avgDailyLiters || 0);
+    if (form.phone.length !== 10) {
+      toast.error('Phone number must be exactly 10 digits.');
+      return;
+    }
     const rate = Number(form.ratePerLiter || 45);
-    const today = new Date().toISOString().slice(0, 10);
     const matchedStaff = staffList.find((s) => s.id === form.assignedStaffId);
 
     onSave(
@@ -94,7 +103,7 @@ export function ClientFormModal({ open, onClose, onSave, editingClient, staffLis
         assignedStaffName: matchedStaff?.name || '',
         cowsCount: Number(form.cowsCount || 0),
         cycle: form.cycle,
-        avgDailyLiters: avgL,
+        avgDailyLiters: editingClient?.avgDailyLiters ?? 0,
         ratePerLiter: rate,
         activeBalance: editingClient?.activeBalance ?? 0,
         status: form.status,
@@ -108,9 +117,7 @@ export function ClientFormModal({ open, onClose, onSave, editingClient, staffLis
           aadhaarNumber: form.aadhaarNumber.trim(),
           address: form.address.trim(),
         },
-        milkEntries: editingClient?.milkEntries || [
-          { date: today, liters: avgL, amount: Number((avgL * rate).toFixed(2)) },
-        ],
+        milkEntries: editingClient?.milkEntries || [],
       },
       editingClient?.id
     );
@@ -131,18 +138,27 @@ export function ClientFormModal({ open, onClose, onSave, editingClient, staffLis
             <input
               type="text"
               required
+              minLength={2}
+              maxLength={120}
+              pattern="[A-Za-z0-9\s.&,\-]{2,120}"
+              title="Use letters, numbers, spaces, dots, commas, &, or hyphens only"
               value={form.name}
-              onChange={(e) => setField('name', e.target.value)}
+              onChange={(e) => setField('name', sanitizeOrgName(e.target.value, 120))}
               className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
             />
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Phone Number *</label>
+            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Phone Number (10 Digits) *</label>
             <input
-              type="text"
+              type="tel"
+              inputMode="numeric"
               required
+              minLength={10}
+              maxLength={10}
+              pattern="[0-9]{10}"
+              title="Enter exactly 10 digits (numbers only)"
               value={form.phone}
-              onChange={(e) => setField('phone', e.target.value)}
+              onChange={(e) => setField('phone', onlyPhoneDigits(e.target.value))}
               className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
             />
           </div>
@@ -151,8 +167,10 @@ export function ClientFormModal({ open, onClose, onSave, editingClient, staffLis
             <input
               type="text"
               required
+              minLength={2}
+              maxLength={120}
               value={form.village}
-              onChange={(e) => setField('village', e.target.value)}
+              onChange={(e) => setField('village', sanitizeOrgName(e.target.value, 120))}
               className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
             />
           </div>
@@ -161,6 +179,8 @@ export function ClientFormModal({ open, onClose, onSave, editingClient, staffLis
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Cows</label>
               <input
                 type="number"
+                min={0}
+                max={10000}
                 value={form.cowsCount}
                 onChange={(e) => setField('cowsCount', e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
@@ -177,16 +197,6 @@ export function ClientFormModal({ open, onClose, onSave, editingClient, staffLis
                 <option value="30_DAY">30-Day</option>
               </select>
             </div>
-          </div>
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Avg Daily Liters (L)</label>
-            <input
-              type="number"
-              step="0.5"
-              value={form.avgDailyLiters}
-              onChange={(e) => setField('avgDailyLiters', e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
-            />
           </div>
           <div>
             <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Status</label>
@@ -228,9 +238,13 @@ export function ClientFormModal({ open, onClose, onSave, editingClient, staffLis
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Account Number *</label>
               <input
                 type="text"
+                inputMode="numeric"
                 required
+                minLength={6}
+                maxLength={20}
+                pattern="[0-9]{6,20}"
                 value={form.accountNumber}
-                onChange={(e) => setField('accountNumber', e.target.value)}
+                onChange={(e) => setField('accountNumber', onlyDigits(e.target.value, 20))}
                 placeholder="e.g. 409182736451"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
               />
@@ -239,8 +253,9 @@ export function ClientFormModal({ open, onClose, onSave, editingClient, staffLis
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Bank Name</label>
               <input
                 type="text"
+                maxLength={100}
                 value={form.bankName}
-                onChange={(e) => setField('bankName', e.target.value)}
+                onChange={(e) => setField('bankName', sanitizeOrgName(e.target.value, 100))}
                 placeholder="e.g. State Bank of India"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
               />
@@ -249,8 +264,12 @@ export function ClientFormModal({ open, onClose, onSave, editingClient, staffLis
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">IFSC Code</label>
               <input
                 type="text"
+                minLength={11}
+                maxLength={11}
+                pattern="[A-Za-z]{4}0[A-Za-z0-9]{6}"
+                title="11-character IFSC Code (e.g. SBIN0001842)"
                 value={form.ifscCode}
-                onChange={(e) => setField('ifscCode', e.target.value)}
+                onChange={(e) => setField('ifscCode', sanitizeAlnumUpper(e.target.value, 11))}
                 placeholder="e.g. SBIN0001842"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm uppercase"
               />
@@ -259,6 +278,7 @@ export function ClientFormModal({ open, onClose, onSave, editingClient, staffLis
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">UPI ID</label>
               <input
                 type="text"
+                maxLength={100}
                 value={form.upiId}
                 onChange={(e) => setField('upiId', e.target.value)}
                 placeholder="e.g. farm@oksbi"
@@ -278,9 +298,14 @@ export function ClientFormModal({ open, onClose, onSave, editingClient, staffLis
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Aadhaar Number</label>
               <input
                 type="text"
+                inputMode="numeric"
+                minLength={12}
+                maxLength={12}
+                pattern="[0-9]{12}"
+                title="12-digit Aadhaar number"
                 value={form.aadhaarNumber}
-                onChange={(e) => setField('aadhaarNumber', e.target.value)}
-                placeholder="XXXX XXXX XXXX"
+                onChange={(e) => setField('aadhaarNumber', onlyDigits(e.target.value, 12))}
+                placeholder="12-digit Aadhaar number"
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
               />
             </div>
@@ -288,6 +313,7 @@ export function ClientFormModal({ open, onClose, onSave, editingClient, staffLis
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Farm Address</label>
               <input
                 type="text"
+                maxLength={500}
                 value={form.address}
                 onChange={(e) => setField('address', e.target.value)}
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
@@ -403,25 +429,29 @@ export function ClientViewDrawer({ client, onClose, onEdit, canEdit }) {
   );
 }
 
-export function CustomerFormModal({ open, onClose, onSave, editingCustomer, retailInhouseRate }) {
+export function CustomerFormModal({ open, onClose, onSave, editingCustomer, retailInhouseRate, customersList = [] }) {
+  const toast = useToast();
   const [form, setForm] = useState(EMPTY_CUSTOMER_FORM);
+  const otherMainFactory = customersList.find(
+    (c) => c.type === 'Factory' && c.isMainFactory && c.id !== editingCustomer?.id
+  );
 
   useEffect(() => {
     if (!open) return;
     if (editingCustomer) {
       setForm({
-        name: editingCustomer.name || '',
+        name: sanitizeOrgName(editingCustomer.name || '', 150),
         type: editingCustomer.type || 'Factory',
-        phone: editingCustomer.phone || '',
-        dailyCommitmentL: String(editingCustomer.dailyCommitmentL ?? 500),
+        isMainFactory: otherMainFactory ? false : Boolean(editingCustomer.isMainFactory),
+        phone: onlyPhoneDigits(editingCustomer.phone || ''),
         factoryRatePerLiter: String(editingCustomer.factoryRatePerLiter ?? 49.5),
         creditTerms: editingCustomer.creditTerms || '15 Days',
         status: editingCustomer.status || 'Active',
-        gstNumber: editingCustomer.gstNumber || '',
-        address: editingCustomer.address || '',
-        accountNumber: editingCustomer.bank?.accountNumber || '',
-        bankName: editingCustomer.bank?.bankName || '',
-        ifscCode: editingCustomer.bank?.ifscCode || '',
+        gstNumber: sanitizeAlnumUpper(editingCustomer.gstNumber || '', 15),
+        address: (editingCustomer.address || '').slice(0, 500),
+        accountNumber: onlyDigits(editingCustomer.bank?.accountNumber || '', 20),
+        bankName: sanitizeOrgName(editingCustomer.bank?.bankName || '', 100),
+        ifscCode: sanitizeAlnumUpper(editingCustomer.bank?.ifscCode || '', 11),
       });
     } else {
       setForm(EMPTY_CUSTOMER_FORM);
@@ -432,16 +462,25 @@ export function CustomerFormModal({ open, onClose, onSave, editingCustomer, reta
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    const dailyL = Number(form.dailyCommitmentL || 0);
-    const today = new Date().toISOString().slice(0, 10);
+    if (form.phone.length !== 10) {
+      toast.error('Phone number must be exactly 10 digits.');
+      return;
+    }
     const isFactory = form.type === 'Factory';
+    if (isFactory && form.isMainFactory && otherMainFactory) {
+      toast.error(
+        `Main Factory is already assigned to ${otherMainFactory.name} (${otherMainFactory.id}). Uncheck it there first.`
+      );
+      return;
+    }
 
     onSave(
       {
         name: form.name.trim(),
         type: form.type,
+        isMainFactory: isFactory && !otherMainFactory ? Boolean(form.isMainFactory) : false,
         phone: form.phone.trim(),
-        dailyCommitmentL: dailyL,
+        dailyCommitmentL: editingCustomer?.dailyCommitmentL ?? 0,
         factoryRatePerLiter: isFactory ? Number(form.factoryRatePerLiter || 0) : null,
         creditTerms: form.creditTerms.trim(),
         outstandingReceivable: editingCustomer?.outstandingReceivable ?? 0,
@@ -453,7 +492,7 @@ export function CustomerFormModal({ open, onClose, onSave, editingCustomer, reta
           bankName: form.bankName.trim(),
           ifscCode: form.ifscCode.trim().toUpperCase(),
         },
-        supplyEntries: editingCustomer?.supplyEntries || [{ date: today, liters: dailyL }],
+        supplyEntries: editingCustomer?.supplyEntries || [],
       },
       editingCustomer?.id
     );
@@ -474,8 +513,12 @@ export function CustomerFormModal({ open, onClose, onSave, editingCustomer, reta
             <input
               type="text"
               required
+              minLength={2}
+              maxLength={150}
+              pattern="[A-Za-z0-9\s.&,\-]{2,150}"
+              title="Use letters, numbers, spaces, dots, commas, &, or hyphens only"
               value={form.name}
-              onChange={(e) => setField('name', e.target.value)}
+              onChange={(e) => setField('name', sanitizeOrgName(e.target.value, 150))}
               className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
             />
           </div>
@@ -483,7 +526,14 @@ export function CustomerFormModal({ open, onClose, onSave, editingCustomer, reta
             <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Channel Type *</label>
             <select
               value={form.type}
-              onChange={(e) => setField('type', e.target.value)}
+              onChange={(e) => {
+                const nextType = e.target.value;
+                setForm((p) => ({
+                  ...p,
+                  type: nextType,
+                  isMainFactory: nextType === 'Factory' ? p.isMainFactory : false,
+                }));
+              }}
               className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm cursor-pointer"
             >
               <option value="Factory">Factory (Chilling Plant)</option>
@@ -491,42 +541,71 @@ export function CustomerFormModal({ open, onClose, onSave, editingCustomer, reta
             </select>
           </div>
           <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Phone *</label>
+            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Phone (10 Digits) *</label>
             <input
-              type="text"
+              type="tel"
+              inputMode="numeric"
               required
+              minLength={10}
+              maxLength={10}
+              pattern="[0-9]{10}"
+              title="Enter exactly 10 digits (numbers only)"
               value={form.phone}
-              onChange={(e) => setField('phone', e.target.value)}
+              onChange={(e) => setField('phone', onlyPhoneDigits(e.target.value))}
               className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
             />
           </div>
-          <div>
-            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Daily Volume Commitment (L)</label>
-            <input
-              type="number"
-              required
-              value={form.dailyCommitmentL}
-              onChange={(e) => setField('dailyCommitmentL', e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
-            />
-          </div>
-
           {/* Conditional Rate Section: Factory input vs Retail in-house Settings rate */}
           {form.type === 'Factory' ? (
-            <div>
-              <label className="block text-xs font-semibold text-[var(--accent-primary)] mb-1">
-                Factory Rate Provided Per Liter (₹/L) *
-              </label>
-              <input
-                type="number"
-                step="0.05"
-                required
-                value={form.factoryRatePerLiter}
-                onChange={(e) => setField('factoryRatePerLiter', e.target.value)}
-                placeholder="e.g. 49.50"
-                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--accent-primary)]/50 text-sm font-semibold"
-              />
-            </div>
+            <>
+              <div>
+                <label className="block text-xs font-semibold text-[var(--accent-primary)] mb-1">
+                  Factory Rate Provided Per Liter (₹/L) *
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={500}
+                  step="0.05"
+                  required
+                  value={form.factoryRatePerLiter}
+                  onChange={(e) => setField('factoryRatePerLiter', e.target.value)}
+                  placeholder="e.g. 49.50"
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--accent-primary)]/50 text-sm font-semibold"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label
+                  className={`flex items-start gap-2.5 p-3 rounded-xl border ${
+                    otherMainFactory
+                      ? 'bg-[var(--bg-surface-muted)] border-[var(--border-subtle)] opacity-75 cursor-not-allowed'
+                      : 'bg-[var(--color-pasture-50)] dark:bg-[var(--color-pasture-900)]/30 border-[var(--color-pasture-200)] dark:border-[var(--color-pasture-700)] cursor-pointer'
+                  }`}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={Boolean(otherMainFactory)}
+                    checked={Boolean(!otherMainFactory && form.isMainFactory)}
+                    onChange={(e) => setField('isMainFactory', e.target.checked)}
+                    className="w-4 h-4 mt-0.5 accent-[var(--accent-primary)] rounded cursor-pointer disabled:cursor-not-allowed"
+                  />
+                  <div>
+                    <div className="text-xs font-bold text-[var(--text-primary)]">
+                      Set as Main Factory (Receives Daily Balance Milk)
+                    </div>
+                    {otherMainFactory ? (
+                      <div className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                        Main Factory is already assigned to <strong>{otherMainFactory.name} ({otherMainFactory.id})</strong>. Only one Main Factory is allowed — uncheck it there first to switch.
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-[var(--text-secondary)]">
+                        Remaining milk after Retail Customer and other Factory deliveries (Total Collected − Customers − Other Factories) goes to this Main Factory.
+                      </div>
+                    )}
+                  </div>
+                </label>
+              </div>
+            </>
           ) : (
             <div className="p-2.5 rounded-xl bg-[var(--color-pasture-50)] dark:bg-[var(--color-pasture-900)]/40 border border-[var(--color-pasture-200)] dark:border-[var(--color-pasture-700)] flex items-center justify-between gap-2">
               <div>
@@ -561,8 +640,12 @@ export function CustomerFormModal({ open, onClose, onSave, editingCustomer, reta
             <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">GST Number</label>
             <input
               type="text"
+              minLength={15}
+              maxLength={15}
+              pattern="[0-9]{2}[A-Za-z]{5}[0-9]{4}[A-Za-z][1-9A-Za-z][Zz][0-9A-Za-z]"
+              title="15-character GSTIN (e.g. 33AAACA4412D1Z5)"
               value={form.gstNumber}
-              onChange={(e) => setField('gstNumber', e.target.value)}
+              onChange={(e) => setField('gstNumber', sanitizeAlnumUpper(e.target.value, 15))}
               className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm uppercase"
             />
           </div>
@@ -589,8 +672,12 @@ export function CustomerFormModal({ open, onClose, onSave, editingCustomer, reta
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Account Number</label>
               <input
                 type="text"
+                inputMode="numeric"
+                minLength={6}
+                maxLength={20}
+                pattern="[0-9]{6,20}"
                 value={form.accountNumber}
-                onChange={(e) => setField('accountNumber', e.target.value)}
+                onChange={(e) => setField('accountNumber', onlyDigits(e.target.value, 20))}
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
               />
             </div>
@@ -598,8 +685,9 @@ export function CustomerFormModal({ open, onClose, onSave, editingCustomer, reta
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Bank Name</label>
               <input
                 type="text"
+                maxLength={100}
                 value={form.bankName}
-                onChange={(e) => setField('bankName', e.target.value)}
+                onChange={(e) => setField('bankName', sanitizeOrgName(e.target.value, 100))}
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"
               />
             </div>
@@ -607,8 +695,11 @@ export function CustomerFormModal({ open, onClose, onSave, editingCustomer, reta
               <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">IFSC Code</label>
               <input
                 type="text"
+                minLength={11}
+                maxLength={11}
+                pattern="[A-Za-z]{4}0[A-Za-z0-9]{6}"
                 value={form.ifscCode}
-                onChange={(e) => setField('ifscCode', e.target.value)}
+                onChange={(e) => setField('ifscCode', sanitizeAlnumUpper(e.target.value, 11))}
                 className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm uppercase"
               />
             </div>
@@ -617,6 +708,7 @@ export function CustomerFormModal({ open, onClose, onSave, editingCustomer, reta
             <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Delivery Address</label>
             <input
               type="text"
+              maxLength={500}
               value={form.address}
               onChange={(e) => setField('address', e.target.value)}
               className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-sm"

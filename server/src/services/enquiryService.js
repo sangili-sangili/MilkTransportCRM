@@ -1,5 +1,5 @@
 const ApiError = require('../utils/ApiError');
-const { generateCode, resolveByIdOrCode } = require('../utils/lookup');
+const { generateCode, resolveByIdOrCode, resolveClient } = require('../utils/lookup');
 const { toNumber, roundMoney, todayISO } = require('../utils/formatters');
 const { recordAudit } = require('./auditService');
 const {
@@ -80,8 +80,8 @@ async function listEnquiries() {
 async function createEnquiry(payload) {
   const category = LABEL_TO_CATEGORY[String(payload.category || '').toLowerCase()] || 'COW_FOOD';
   let client = null;
-  if (payload.clientCode || payload.clientId) {
-    client = await resolveByIdOrCode(ClientProfile, payload.clientId || payload.clientCode, 'clientCode');
+  if (payload.clientCode || payload.clientId || payload.clientName) {
+    client = await resolveClient({ ClientProfile, User }, payload);
   }
 
   const created = await EnquiryRequest.create({

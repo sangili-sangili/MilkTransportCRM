@@ -218,7 +218,7 @@ export function MilkIncomeAndPnLView({ filteredLedger, periodLabel }) {
   );
 }
 
-export function StaffSalaryCollectionView({ staffPayroll, onPaySalary, canEdit }) {
+export function StaffSalaryCollectionView({ staffPayroll, onPaySalary, onGeneratePayroll, canEdit }) {
   const currentMonthRange = useMemo(() => getSettlementCycleWindow(new Date(), '30_DAY'), []);
   const defaultMonthStr = currentMonthRange.startDate.slice(0, 7);
 
@@ -445,6 +445,16 @@ export function StaffSalaryCollectionView({ staffPayroll, onPaySalary, canEdit }
                 className="bg-transparent font-medium focus:outline-none"
               />
             </div>
+            {canEdit && onGeneratePayroll && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => onGeneratePayroll((salaryFromDate || defaultMonthStr).slice(0, 7))}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Generate Month
+              </Button>
+            )}
           </div>
         }
       />

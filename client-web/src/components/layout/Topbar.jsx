@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { Bell, LogOut, Menu, Moon, Plus, Sun } from 'lucide-react';
 import { settingsService } from '../../api';
 import { useAuth, usePermissionContext, useTheme } from '../../context';
-import { formatCurrency } from '../../utils';
+import { formatCurrency, getSettlementCycleWindow } from '../../utils';
 
 const ROUTE_TITLES = {
   '/dashboard': 'Morning Pasture Overview',
@@ -18,21 +18,29 @@ const ROUTE_TITLES = {
 };
 
 export function Topbar({ onOpenMobileSidebar }) {
-  const { user, logout, switchDemoRole } = useAuth();
-  const { roles } = usePermissionContext();
+  const { user, logout } = useAuth();
+  const { currentRole } = usePermissionContext();
   const { isDark, toggleTheme } = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
   const [baseRate, setBaseRate] = useState(42.5);
+  const [defaultCycle, setDefaultCycle] = useState('15_DAY');
 
   useEffect(() => {
-    settingsService.getSettings().then((s) => {
-      if (s?.cycleRules?.clientInhouseRatePerLiter != null) {
-        setBaseRate(Number(s.cycleRules.clientInhouseRatePerLiter));
-      }
-    });
+    settingsService
+      .getSettings()
+      .then((s) => {
+        if (s?.cycleRules?.clientInhouseRatePerLiter != null) {
+          setBaseRate(Number(s.cycleRules.clientInhouseRatePerLiter));
+        }
+        if (s?.cycleRules?.defaultCycle) {
+          setDefaultCycle(s.cycleRules.defaultCycle);
+        }
+      })
+      .catch(() => {});
   }, [location.pathname]);
 
+  const activeCycle = getSettlementCycleWindow(new Date(), defaultCycle);
   const pageTitle = ROUTE_TITLES[location.pathname] || 'Overview';
 
   return (
@@ -56,7 +64,9 @@ export function Topbar({ onOpenMobileSidebar }) {
 
         <div className="hidden xl:inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-secondary)] shadow-2xs">
           <span>Active Cycle:</span>
-          <strong className="text-[var(--text-primary)]">Dec 16 – Dec 31 (15-Day)</strong>
+          <strong className="text-[var(--text-primary)]">
+            {activeCycle.label} ({defaultCycle === '30_DAY' ? '30-Day' : '15-Day'})
+          </strong>
           <span className="text-[var(--text-muted)]">•</span>
           <span>Base Rate:</span>
           <strong className="text-[var(--accent-primary)]">{formatCurrency(baseRate)}/L</strong>
@@ -74,19 +84,7 @@ export function Topbar({ onOpenMobileSidebar }) {
           <span className="hidden sm:inline">Log Milk Collection</span>
         </button>
 
-        <select
-          value={user?.role || 'ADMIN'}
-          onChange={(e) => switchDemoRole(e.target.value)}
-          aria-label="Switch demo role"
-          title="Switch RBAC Role Preview"
-          className="hidden 2xl:block px-2 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-medium text-[var(--text-primary)] cursor-pointer"
-        >
-          {roles.map((r) => (
-            <option key={r.id} value={r.name}>
-              {r.displayName}
-            </option>
-          ))}
-        </select>
+    
 
         <button
           type="button"
@@ -111,7 +109,7 @@ export function Topbar({ onOpenMobileSidebar }) {
 
         <div className="flex items-center gap-1.5 pl-1">
           <div className="w-8 h-8 rounded-full bg-[#184332] text-[#FBF8F1] text-xs font-bold flex items-center justify-center border border-[#52B788]/50">
-            {user?.avatarInitials || 'KV'}
+            {user?.name?.substring(0, 2)?.toUpperCase() || 'KV'}
           </div>
           <button
             type="button"

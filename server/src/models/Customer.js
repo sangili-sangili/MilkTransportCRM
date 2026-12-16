@@ -10,6 +10,7 @@ module.exports = (sequelize, DataTypes) => {
         allowNull: false,
         defaultValue: 'RETAIL_CUSTOMER',
       },
+      isMainFactory: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
       phone: { type: DataTypes.STRING(30), allowNull: true },
       dailyCommitmentL: { type: DataTypes.DECIMAL(10, 2), allowNull: false, defaultValue: 0 },
       factoryRatePerLiter: { type: DataTypes.DECIMAL(8, 2), allowNull: true },

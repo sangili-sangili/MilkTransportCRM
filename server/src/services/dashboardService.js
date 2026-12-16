@@ -24,8 +24,15 @@ async function getOverview() {
   });
   const activeDate = latestProcurement?.logDate || new Date().toISOString().slice(0, 10);
 
+  const previousDayLog = await MilkProcurementLog.findOne({
+    where: { logDate: { [Op.lt]: activeDate } },
+    order: [['logDate', 'DESC']],
+    attributes: ['logDate'],
+  });
+
   const [
     dailyProcurement,
+    prevDayProcurement,
     recentProcurement,
     dailySales,
     pendingEnquiries,
@@ -37,6 +44,9 @@ async function getOverview() {
       where: { logDate: activeDate },
       include: [{ model: Route, as: 'route', attributes: ['id', 'name'] }],
     }),
+    previousDayLog
+      ? MilkProcurementLog.findAll({ where: { logDate: previousDayLog.logDate }, attributes: ['totalLiters'] })
+      : Promise.resolve([]),
     MilkProcurementLog.findAll({
       include: [
         { model: ClientProfile, as: 'client', include: [{ model: User, as: 'user', attributes: ['name'] }] },
@@ -66,6 +76,12 @@ async function getOverview() {
     dailyProcurement.reduce((sum, l) => sum + toNumber(l.eveningLiters), 0)
   );
   const totalProcuredLiters = roundMoney(morningCollectionLiters + eveningCollectionLiters);
+  const previousProcuredLiters = roundMoney(
+    prevDayProcurement.reduce((sum, l) => sum + toNumber(l.totalLiters), 0)
+  );
+  const growthPercent = previousProcuredLiters
+    ? roundMoney(((totalProcuredLiters - previousProcuredLiters) / previousProcuredLiters) * 100)
+    : 0;
 
   const factoryDispatchedLiters = roundMoney(
     dailySales
@@ -106,7 +122,7 @@ async function getOverview() {
       morningCollectionLiters,
       eveningCollectionLiters,
       totalProcuredLiters,
-      growthPercent: 6.4,
+      growthPercent,
       factoryDispatchedLiters,
       customerDispatchedLiters,
       varianceLiters,

@@ -11,59 +11,83 @@ const AuthContext = createContext(null);
 function normalizeRole(role) {
   if (role === 'SUPER_ADMIN') return 'ADMIN';
   if (role === 'ROUTE_MANAGER' || role === 'ACCOUNTANT') return 'SUB_ADMIN';
-  return role || 'ADMIN';
+  return role || '';
 }
 
-const DEFAULT_DEMO_USER = {
-  id: 'ST-01',
-  name: 'Karthik Velan',
-  email: 'karthik@milktransportcrm.in',
-  role: 'ADMIN',
-  avatarInitials: 'KV',
-};
+function getStoredSession() {
+  try {
+    const token = localStorage.getItem(TOKEN_STORAGE_KEY);
+    if (!token || token === 'demo-jwt-access-token') {
+      return { token: null, user: null };
+    }
+    const rawUser = localStorage.getItem(USER_STORAGE_KEY);
+    if (!rawUser) return { token, user: null };
+    const parsed = JSON.parse(rawUser);
+    return { token, user: { ...parsed, role: normalizeRole(parsed.role) } };
+  } catch {
+    return { token: null, user: null };
+  }
+}
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(() => {
-    try {
-      const saved = localStorage.getItem(USER_STORAGE_KEY);
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        return { ...parsed, role: normalizeRole(parsed.role) };
-      }
-    } catch {
-      // ignore invalid JSON
-    }
-    return DEFAULT_DEMO_USER;
-  });
-
-  const [isAuthenticated, setIsAuthenticated] = useState(() => {
-    if (localStorage.getItem('mtcrm_logged_out') === 'true') {
-      return false;
-    }
-    return Boolean(localStorage.getItem(TOKEN_STORAGE_KEY) || localStorage.getItem(USER_STORAGE_KEY) || true);
-  });
+  const initialSession = getStoredSession();
+  const [user, setUser] = useState(initialSession.user);
+  const [isAuthenticated, setIsAuthenticated] = useState(Boolean(initialSession.token && initialSession.user));
   const [loading, setLoading] = useState(false);
+  const [initializing, setInitializing] = useState(Boolean(initialSession.token));
 
-  const logout = useCallback(() => {
+  const clearSession = useCallback(() => {
     localStorage.removeItem(TOKEN_STORAGE_KEY);
     localStorage.removeItem(REFRESH_STORAGE_KEY);
     localStorage.removeItem(USER_STORAGE_KEY);
-    localStorage.setItem('mtcrm_logged_out', 'true');
     setUser(null);
     setIsAuthenticated(false);
   }, []);
 
+  const logout = useCallback(() => {
+    clearSession();
+  }, [clearSession]);
+
   useEffect(() => {
-    const handleForceLogout = () => logout();
+    const handleForceLogout = () => clearSession();
     window.addEventListener('auth:logout', handleForceLogout);
     return () => window.removeEventListener('auth:logout', handleForceLogout);
-  }, [logout]);
+  }, [clearSession]);
+
+  useEffect(() => {
+    const { token } = getStoredSession();
+    if (!token) {
+      clearSession();
+      setInitializing(false);
+      return;
+    }
+
+    let active = true;
+    authService
+      .fetchProfile()
+      .then((profile) => {
+        if (!active || !profile) return;
+        const normalized = { ...profile, role: normalizeRole(profile.role) };
+        localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normalized));
+        setUser(normalized);
+        setIsAuthenticated(true);
+      })
+      .catch(() => {
+        if (active) clearSession();
+      })
+      .finally(() => {
+        if (active) setInitializing(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [clearSession]);
 
   const login = useCallback(async (credentials) => {
     setLoading(true);
     try {
-      const data = await authService.login(credentials);
-      localStorage.removeItem('mtcrm_logged_out');
+      const data = await authService.login({ ...credentials, portal: 'admin' });
       if (data?.accessToken) {
         localStorage.setItem(TOKEN_STORAGE_KEY, data.accessToken);
       }
@@ -71,8 +95,9 @@ export function AuthProvider({ children }) {
         localStorage.setItem(REFRESH_STORAGE_KEY, data.refreshToken);
       }
       if (data?.user) {
-        localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(data.user));
-        setUser(data.user);
+        const normalized = { ...data.user, role: normalizeRole(data.user.role) };
+        localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(normalized));
+        setUser(normalized);
         setIsAuthenticated(true);
       }
       return data;
@@ -81,27 +106,15 @@ export function AuthProvider({ children }) {
     }
   }, []);
 
-  const switchDemoRole = useCallback((roleName) => {
-    const roleProfiles = {
-      ADMIN: { id: 'ST-01', name: 'Karthik Velan', email: 'karthik@milktransportcrm.in', role: 'ADMIN', avatarInitials: 'KV' },
-      SUB_ADMIN: { id: 'ST-03', name: 'Divya Bharathi', email: 'divya@milktransportcrm.in', role: 'SUB_ADMIN', avatarInitials: 'DB' },
-    };
-    const nextUser = roleProfiles[normalizeRole(roleName)] || DEFAULT_DEMO_USER;
-    localStorage.setItem(TOKEN_STORAGE_KEY, 'demo-jwt-access-token');
-    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(nextUser));
-    setUser(nextUser);
-    setIsAuthenticated(true);
-  }, []);
-
   return (
     <AuthContext.Provider
       value={{
         user,
         isAuthenticated,
         loading,
+        initializing,
         login,
         logout,
-        switchDemoRole,
       }}
     >
       {children}

@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CalendarDays, CheckCircle, Download, FileText } from 'lucide-react';
+import { CalendarDays, CheckCircle, Download, FileText, RefreshCw } from 'lucide-react';
 import { paymentService } from '../../api';
 import { Badge, Button, DataTable, Drawer } from '../../components/ui';
+import { useToast } from '../../context';
 import { usePermission, usePersistedState } from '../../hooks';
 import {
   exportToExcel,
@@ -13,7 +14,9 @@ import {
 
 export function PaymentsPage() {
   const { canApprove } = usePermission('payments');
+  const toast = useToast();
   const [settlements, setSettlements] = useState([]);
+  const [generating, setGenerating] = useState(false);
 
   const currentMonthRange = useMemo(() => getSettlementCycleWindow(new Date(), '30_DAY'), []);
 
@@ -133,7 +136,12 @@ export function PaymentsPage() {
       selectedPendingIds.includes(item.id)
     );
 
-    const res = await paymentService.markPaid(selectedSlip.id, utr, selectedPendingIds);
+      const res = await paymentService.markPaid(selectedSlip.id, utr, selectedPendingIds, {
+      feedDeduction: Number(editedFeedDeduction || 0),
+      loanDeduction: Number(editedLoanDeduction || 0),
+      advanceDeduction: Number(editedAdvanceDeduction || 0),
+    });
+    toast.success(`Settlement ${selectedSlip.id} marked Paid (${formatCurrency(combinedTotalToPay)}).`);
 
     setSettlements((prev) =>
       prev.map((row) => {
@@ -254,6 +262,19 @@ export function PaymentsPage() {
     fromDate !== currentMonthRange.startDate ||
     toDate !== currentMonthRange.endDate;
 
+  const handleGenerateCycle = async () => {
+    setGenerating(true);
+    try {
+      const targetCycle = cycleFilter === '30_DAY' ? '30_DAY' : '15_DAY';
+      const batch = await paymentService.generateSettlements({ cycleType: targetCycle });
+      const refreshed = await paymentService.listSettlements();
+      setSettlements(refreshed || []);
+      toast.success(`Generated ${batch?.generatedCount ?? 0} settlements for ${batch?.cycleLabel || targetCycle}.`);
+    } finally {
+      setGenerating(false);
+    }
+  };
+
   const handleResetFilters = () => {
     resetCycleFilter();
     resetClientNameFilter();
@@ -272,13 +293,21 @@ export function PaymentsPage() {
           </p>
         </div>
 
-        <Button
-          variant="secondary"
-          onClick={() => exportToExcel(filtered, 'milk-settlement-cycle', 'Settlements')}
-        >
-          <Download className="w-4 h-4" />
-          Export Payout Sheet
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {canApprove && (
+            <Button onClick={handleGenerateCycle} loading={generating}>
+              <RefreshCw className="w-4 h-4" />
+              Generate Cycle Batch
+            </Button>
+          )}
+          <Button
+            variant="secondary"
+            onClick={() => exportToExcel(filtered, 'milk-settlement-cycle', 'Settlements')}
+          >
+            <Download className="w-4 h-4" />
+            Export Payout Sheet
+          </Button>
+        </div>
       </div>
 
       {/* Summary Cards */}

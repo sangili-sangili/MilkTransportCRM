@@ -18,6 +18,7 @@ import {
   KpiOutflowArt,
 } from '../../assets/PastureArt';
 import { Button, Modal, SortableTh } from '../../components/ui';
+import { useToast } from '../../context';
 import { usePermission, usePersistedState, useTableSort } from '../../hooks';
 import { exportToExcel, formatCompactCurrency, formatCurrency, formatDateShort } from '../../utils';
 import {
@@ -28,6 +29,7 @@ import {
 
 export function AccountsPage() {
   const { canCreate, canEdit } = usePermission('accounts');
+  const toast = useToast();
   const [ledger, setLedger] = useState([]);
   const [dealers, setDealers] = useState([]);
   const [clientsList, setClientsList] = useState([]);
@@ -75,18 +77,21 @@ export function AccountsPage() {
     paymentMode: 'Cycle Deduction',
   });
 
-  const refreshAccountsData = () => {
-    accountService.getLedger().then(setLedger);
-    accountService.getRecentFeedDisbursed().then(setRecentDisbursed);
-    accountService.getStaffPayroll().then(setStaffPayroll);
-    accountService.getLoanFeedAccounts().then(setLoanFeedAccounts);
-    settingsService.getSettings().then((s) => {
-      const dlrs = s?.thirdPartyCowFoodDealers || [];
-      setDealers(dlrs);
-    });
-    userService.listByGroup().then((u) => {
-      setClientsList(u?.clients || []);
-    });
+  const refreshAccountsData = async () => {
+    const [ledgerData, disbursedData, payrollData, loanData, settingsData, usersData] = await Promise.all([
+      accountService.getLedger(),
+      accountService.getRecentFeedDisbursed(),
+      accountService.getStaffPayroll(),
+      accountService.getLoanFeedAccounts(),
+      settingsService.getSettings(),
+      userService.listByGroup(),
+    ]);
+    setLedger(ledgerData || []);
+    setRecentDisbursed(disbursedData || []);
+    setStaffPayroll(payrollData || []);
+    setLoanFeedAccounts(loanData || []);
+    setDealers(settingsData?.thirdPartyCowFoodDealers || []);
+    setClientsList(usersData?.clients || []);
   };
 
   useEffect(() => {
@@ -236,22 +241,31 @@ export function AccountsPage() {
   const handlePaySalary = async (id, mode, customLoanDeduct, customAdvDeduct) => {
     await accountService.payStaffSalary(id, mode, customLoanDeduct, customAdvDeduct);
     refreshAccountsData();
+    toast.success('Staff monthly salary marked as Paid.');
+  };
+
+  const handleGenerateStaffPayroll = async (monthKey) => {
+    const res = await accountService.generateStaffPayroll({ monthKey });
+    refreshAccountsData();
+    toast.success(`Monthly payroll generated for ${res?.monthKey || monthKey} (${res?.generatedCount ?? 0} staff).`);
   };
 
   const handleRecordRecovery = async (id, amount, mode) => {
     await accountService.recordRecovery(id, amount, mode);
     refreshAccountsData();
+    toast.success(`Recovery of ${formatCurrency(amount)} posted to Cashbook.`);
   };
 
   const handleUpdateCycleDeduction = async (id, amount) => {
     await accountService.updateCycleDeduction(id, amount);
     refreshAccountsData();
+    toast.success('Scheduled deduction amount updated.');
   };
 
   const handleSaveThirdPartyCowFoodBuy = async (e) => {
     e.preventDefault();
     const selectedFood = (selectedCowFoodDealer?.foods || []).find((f) => f.id === cowFoodForm.foodId);
-    accountService.recordThirdPartyCowFoodPurchase({
+    await accountService.recordThirdPartyCowFoodPurchase({
       clientName: cowFoodForm.clientName,
       dealerName: selectedCowFoodDealer?.dealerName || 'AVS Cow Store',
       feedName: selectedFood?.name || 'Cattle Feed',
@@ -260,7 +274,8 @@ export function AccountsPage() {
       cycleDeductionAmount: Number(cowFoodForm.cycleDeductionAmount || 0),
       paymentMode: cowFoodForm.paymentMode,
     });
-    refreshAccountsData();
+    await refreshAccountsData();
+    toast.success('Third-party cow food purchase recorded.');
     setCowFoodModalOpen(false);
   };
 
@@ -277,6 +292,7 @@ export function AccountsPage() {
       status: 'Cleared',
     });
     refreshAccountsData();
+    toast.success('Ledger transaction posted.');
     setEntryModal(false);
     setEntryForm({
       date: new Date().toISOString().slice(0, 10),
@@ -772,6 +788,7 @@ export function AccountsPage() {
         <StaffSalaryCollectionView
           staffPayroll={staffPayroll}
           onPaySalary={handlePaySalary}
+          onGeneratePayroll={handleGenerateStaffPayroll}
           canEdit={canEdit}
         />
       )}

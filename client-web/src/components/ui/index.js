@@ -4,3 +4,4 @@ export { DataTable } from './DataTable';
 export { Drawer } from './Drawer';
 export { Modal } from './Modal';
 export { SortableTh } from './SortableTh';
+export { Toaster } from './Toaster';

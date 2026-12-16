@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Check, IndianRupee, Plus, Save, Store, Trash2 } from 'lucide-react';
-import { settingsService } from '../../api';
+import { Check, History, IndianRupee, MapPin, Plus, Save, Store, Trash2 } from 'lucide-react';
+import { auditService, routeService, settingsService } from '../../api';
 import { Badge, Button, Modal } from '../../components/ui';
+import { useToast } from '../../context';
 import { usePermission } from '../../hooks';
 import { formatCurrency } from '../../utils';
 
 export function SettingsPage() {
   const { canEdit } = usePermission('settings');
+  const toast = useToast();
   const [settings, setSettings] = useState(null);
   const [saved, setSaved] = useState(false);
 
@@ -18,8 +20,15 @@ export function SettingsPage() {
   const [foodTargetDealerId, setFoodTargetDealerId] = useState(null);
   const [newFood, setNewFood] = useState({ name: '', ratePerBag: '' });
 
+  // Routes & Audit Trail
+  const [routesList, setRoutesList] = useState([]);
+  const [newRouteForm, setNewRouteForm] = useState({ name: '', vehicleNo: '' });
+  const [auditLogs, setAuditLogs] = useState([]);
+
   useEffect(() => {
     settingsService.getSettings().then(setSettings);
+    routeService.list().then((r) => setRoutesList(r || [])).catch(() => {});
+    auditService.list({ limit: 15 }).then((a) => setAuditLogs(a || [])).catch(() => {});
   }, []);
 
   if (!settings) {
@@ -36,15 +45,18 @@ export function SettingsPage() {
   };
 
   const persistImmediately = async (nextSettings) => {
-    setSettings(nextSettings);
-    await settingsService.saveSettings(nextSettings);
+    const savedSettings = await settingsService.saveSettings(nextSettings);
+    setSettings(savedSettings || nextSettings);
     setSaved(true);
+    toast.success('Settings updated.');
     setTimeout(() => setSaved(false), 2000);
   };
 
   const handleSave = async () => {
-    await settingsService.saveSettings(settings);
+    const savedSettings = await settingsService.saveSettings(settings);
+    if (savedSettings) setSettings(savedSettings);
     setSaved(true);
+    toast.success('System settings saved to MySQL.');
     setTimeout(() => setSaved(false), 2500);
   };
 
@@ -328,6 +340,107 @@ export function SettingsPage() {
             <span>Allow partial/editable cattle loan EMIs on payout</span>
           </label>
         </div>
+      </section>
+
+      {/* Routes & Transport Vans Management */}
+      <section className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-5 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <MapPin className="w-5 h-5 text-[var(--accent-primary)]" />
+            <h2 className="text-base font-bold text-[var(--text-primary)]">Collection Routes &amp; Transport Vans</h2>
+          </div>
+          {canEdit && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!newRouteForm.name.trim()) return;
+                await routeService.create(newRouteForm);
+                setNewRouteForm({ name: '', vehicleNo: '' });
+                const fresh = await routeService.list();
+                setRoutesList(fresh || []);
+                toast.success('Route added successfully.');
+              }}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <input
+                type="text"
+                required
+                placeholder="Route name (e.g. Pollachi South Van-06)"
+                value={newRouteForm.name}
+                onChange={(e) => setNewRouteForm({ ...newRouteForm, name: e.target.value })}
+                className="px-3 py-1.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-xs"
+              />
+              <input
+                type="text"
+                placeholder="Vehicle # (optional)"
+                value={newRouteForm.vehicleNo}
+                onChange={(e) => setNewRouteForm({ ...newRouteForm, vehicleNo: e.target.value })}
+                className="px-3 py-1.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-xs w-36"
+              />
+              <Button size="sm" type="submit">
+                <Plus className="w-3.5 h-3.5" />
+                Add Route
+              </Button>
+            </form>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {routesList.map((rt) => (
+            <div
+              key={rt.id}
+              className="p-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-app)]/55 flex items-center justify-between gap-2"
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-[var(--text-primary)] truncate">{rt.name}</div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {rt.vehicleNo || 'No Vehicle Assigned'} · {rt.clientCount} Clients
+                </div>
+              </div>
+              <Badge tone={rt.isActive ? 'success' : 'neutral'}>{rt.isActive ? 'Active' : 'Inactive'}</Badge>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Recent Audit Trail */}
+      <section className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-5 shadow-xs space-y-3">
+        <div className="flex items-center gap-2">
+          <History className="w-5 h-5 text-[var(--accent-primary)]" />
+          <h2 className="text-base font-bold text-[var(--text-primary)]">Recent System Audit Trail</h2>
+        </div>
+        {auditLogs.length === 0 ? (
+          <p className="text-xs text-[var(--text-muted)]">No audit events recorded yet.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-[var(--border-subtle)] text-[var(--text-muted)]">
+                  <th className="py-2 pr-3">Entity</th>
+                  <th className="py-2 pr-3">Record</th>
+                  <th className="py-2 pr-3">Action</th>
+                  <th className="py-2 pr-3">Edited By</th>
+                  <th className="py-2 text-right">Timestamp</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--border-subtle)]">
+                {auditLogs.map((log) => (
+                  <tr key={log.id}>
+                    <td className="py-2 pr-3 font-semibold">{log.entityType}</td>
+                    <td className="py-2 pr-3 font-mono text-[11px]">{log.entityId}</td>
+                    <td className="py-2 pr-3">
+                      <Badge tone="info">{log.action}</Badge>
+                    </td>
+                    <td className="py-2 pr-3">{log.editedByName}</td>
+                    <td className="py-2 text-right text-[var(--text-muted)]">
+                      {new Date(log.createdAt).toLocaleString('en-IN')}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       {/* Add Third-Party Dealer Modal */}
