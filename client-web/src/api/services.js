@@ -124,6 +124,10 @@ export const paymentService = {
     const res = await axiosInstance.get('/payments/settlements', { params });
     return res.data;
   },
+  async listStaffPayrolls() {
+    const res = await axiosInstance.get('/payments/staff-payrolls');
+    return res.data;
+  },
   async generateSettlements(payload = {}) {
     const res = await axiosInstance.post('/payments/settlements/generate', payload);
     return res.data;
@@ -134,6 +138,18 @@ export const paymentService = {
       settledPendingIds,
       ...deductions,
     });
+    return res.data;
+  },
+  async sendClientPayslipMail(id, payload = {}) {
+    const res = await axiosInstance.post(`/payments/settlements/${id}/send-mail`, payload);
+    return res.data;
+  },
+  async sendStaffPayslipMail(id, payload = {}) {
+    const res = await axiosInstance.post(`/payments/staff-payrolls/${id}/send-mail`, payload);
+    return res.data;
+  },
+  async sendBulkPayslips(payload = {}) {
+    const res = await axiosInstance.post('/payments/send-bulk-mail', payload);
     return res.data;
   },
 };
@@ -217,12 +233,21 @@ export const rbacService = {
 };
 
 export const settingsService = {
+  async getBranding() {
+    const res = await axiosInstance.get('/settings/branding');
+    return res.data;
+  },
   async getSettings() {
     const res = await axiosInstance.get('/settings');
     return res.data;
   },
   async saveSettings(payload) {
     const res = await axiosInstance.put('/settings', payload);
+    window.dispatchEvent(new CustomEvent('mtcrm:settings-updated', { detail: res.data }));
+    return res.data;
+  },
+  async sendTestMail(email) {
+    const res = await axiosInstance.post('/settings/test-mail', { email });
     return res.data;
   },
 };

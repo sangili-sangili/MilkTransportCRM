@@ -3,12 +3,17 @@ const ApiError = require('../utils/ApiError');
 const { generateCode, resolveByIdOrCode } = require('../utils/lookup');
 const { toNumber, roundMoney, todayISO, formatMonthLabel } = require('../utils/formatters');
 const { recordAudit } = require('./auditService');
+const mailService = require('./mailService');
+const { serializePayroll } = require('./accountService');
 const {
   sequelize,
   ClientSettlement,
   ClientProfile,
   MilkProcurementLog,
   LoanFeedRecord,
+  StaffPayroll,
+  StaffProfile,
+  Route,
   User,
   LedgerTransaction,
 } = require('../models');
@@ -21,6 +26,14 @@ function serializeSettlement(row) {
     dbId: row.id,
     clientCode: row.client?.clientCode || '',
     clientName: row.client?.user?.name || 'Farmer',
+    clientEmail: row.client?.user?.email || '',
+    clientPhone: row.client?.user?.phone || '',
+    village: row.client?.village || '',
+    routeName: row.client?.route?.name || '',
+    bankName: row.client?.bankName || '',
+    accountNumber: row.client?.accountNumber || '',
+    ifscCode: row.client?.ifscCode || '',
+    upiId: row.client?.upiId || '',
     cycleType: row.cycleType === 'THIRTY_DAY' ? '30_DAY' : '15_DAY',
     cycleLabel: row.cycleLabel,
     monthKey: row.monthKey,
@@ -55,7 +68,10 @@ async function listSettlements(filters = {}) {
       {
         model: ClientProfile,
         as: 'client',
-        include: [{ model: User, as: 'user', attributes: ['name'] }],
+        include: [
+          { model: User, as: 'user', attributes: ['name', 'email', 'phone'] },
+          { model: Route, as: 'route', attributes: ['name'] },
+        ],
       },
     ],
     order: [['cycleEndDate', 'DESC'], ['id', 'DESC']],
@@ -344,4 +360,184 @@ async function generateSettlements({ cycleType = '15_DAY', startDate, endDate, c
   return { generatedCount, cycleLabel: resolvedLabel, startDate: resolvedStart, endDate: resolvedEnd };
 }
 
-module.exports = { listSettlements, markPaid, generateSettlements };
+async function sendClientPayslipMail(idOrCode, { email } = {}, userId) {
+  const row = await resolveByIdOrCode(ClientSettlement, idOrCode, 'settlementCode', {
+    include: [
+      {
+        model: ClientProfile,
+        as: 'client',
+        include: [
+          { model: User, as: 'user', attributes: ['name', 'email', 'phone'] },
+          { model: Route, as: 'route', attributes: ['name'] },
+        ],
+      },
+    ],
+  });
+
+  const serialized = serializeSettlement(row);
+  const res = await mailService.sendClientPayslipEmail({
+    settlement: serialized,
+    recipientEmail: email,
+  });
+
+  await recordAudit({
+    entityType: 'ClientSettlement',
+    entityId: serialized.id,
+    action: 'SEND_MAIL',
+    editedByUserId: userId,
+    newValue: { sentTo: res.to },
+  });
+
+  return res;
+}
+
+async function sendStaffPayslipMail(idOrCode, { email } = {}, userId) {
+  const row = await resolveByIdOrCode(StaffPayroll, idOrCode, 'payrollCode', {
+    include: [
+      {
+        model: StaffProfile,
+        as: 'staff',
+        include: [
+          { model: User, as: 'user', attributes: ['name', 'role', 'email', 'phone'] },
+          { model: Route, as: 'routes', through: { attributes: [] } },
+        ],
+      },
+    ],
+  });
+
+  const serialized = serializePayroll(row);
+  const res = await mailService.sendStaffPayslipEmail({
+    payroll: serialized,
+    recipientEmail: email,
+  });
+
+  await recordAudit({
+    entityType: 'StaffPayroll',
+    entityId: serialized.id,
+    action: 'SEND_MAIL',
+    editedByUserId: userId,
+    newValue: { sentTo: res.to },
+  });
+
+  return res;
+}
+
+async function sendBulkPayslipMails(
+  { scope = 'ALL', settlementIds = null, payrollIds = null, month = null } = {},
+  userId
+) {
+  // Validate SMTP config up front so we fail fast instead of failing per recipient
+  await mailService.resolveMailContext();
+
+  const normalizedScope = String(scope || 'ALL').toUpperCase();
+  const includeClients = normalizedScope === 'ALL' || normalizedScope === 'CLIENT';
+  const includeStaff = normalizedScope === 'ALL' || normalizedScope === 'STAFF';
+
+  const sent = [];
+  const skippedNoEmail = [];
+  const failed = [];
+
+  if (includeClients) {
+    const where = {};
+    if (month) where.monthKey = month;
+    if (Array.isArray(settlementIds) && settlementIds.length > 0) {
+      where.settlementCode = { [Op.in]: settlementIds.map(String) };
+    }
+    const clientRows = await ClientSettlement.findAll({
+      where,
+      include: [
+        {
+          model: ClientProfile,
+          as: 'client',
+          include: [
+            { model: User, as: 'user', attributes: ['name', 'email', 'phone'] },
+            { model: Route, as: 'route', attributes: ['name'] },
+          ],
+        },
+      ],
+      order: [['cycleEndDate', 'DESC'], ['id', 'DESC']],
+    });
+
+    for (const row of clientRows) {
+      const s = serializeSettlement(row);
+      if (!s.clientEmail) {
+        skippedNoEmail.push({ id: s.id, name: s.clientName, partyType: 'Client' });
+        continue;
+      }
+      try {
+        await mailService.sendClientPayslipEmail({ settlement: s });
+        sent.push({ id: s.id, name: s.clientName, to: s.clientEmail, partyType: 'Client' });
+      } catch (err) {
+        failed.push({ id: s.id, name: s.clientName, to: s.clientEmail, partyType: 'Client', error: err.message });
+      }
+    }
+  }
+
+  if (includeStaff) {
+    const where = {};
+    if (month) where.monthKey = month;
+    if (Array.isArray(payrollIds) && payrollIds.length > 0) {
+      where.payrollCode = { [Op.in]: payrollIds.map(String) };
+    }
+    const staffRows = await StaffPayroll.findAll({
+      where,
+      include: [
+        {
+          model: StaffProfile,
+          as: 'staff',
+          include: [
+            { model: User, as: 'user', attributes: ['name', 'role', 'email', 'phone'] },
+            { model: Route, as: 'routes', through: { attributes: [] } },
+          ],
+        },
+      ],
+      order: [['monthKey', 'DESC'], ['id', 'ASC']],
+    });
+
+    for (const row of staffRows) {
+      const p = serializePayroll(row);
+      if (!p.staffEmail) {
+        skippedNoEmail.push({ id: p.id, name: p.staffName, partyType: 'Staff' });
+        continue;
+      }
+      try {
+        await mailService.sendStaffPayslipEmail({ payroll: p });
+        sent.push({ id: p.id, name: p.staffName, to: p.staffEmail, partyType: 'Staff' });
+      } catch (err) {
+        failed.push({ id: p.id, name: p.staffName, to: p.staffEmail, partyType: 'Staff', error: err.message });
+      }
+    }
+  }
+
+  await recordAudit({
+    entityType: 'PayslipMailBatch',
+    entityId: normalizedScope,
+    action: 'SEND_BULK_MAIL',
+    editedByUserId: userId,
+    newValue: {
+      scope: normalizedScope,
+      sentCount: sent.length,
+      skippedCount: skippedNoEmail.length,
+      failedCount: failed.length,
+    },
+  });
+
+  return {
+    scope: normalizedScope,
+    sentCount: sent.length,
+    skippedCount: skippedNoEmail.length,
+    failedCount: failed.length,
+    sent,
+    skippedNoEmail,
+    failed,
+  };
+}
+
+module.exports = {
+  listSettlements,
+  markPaid,
+  generateSettlements,
+  sendClientPayslipMail,
+  sendStaffPayslipMail,
+  sendBulkPayslipMails,
+};

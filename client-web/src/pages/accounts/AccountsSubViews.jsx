@@ -5,12 +5,15 @@ import {
   CheckCircle2,
   Download,
   Factory,
+  Mail,
   Pencil,
   Plus,
   Store,
   TrendingUp,
 } from 'lucide-react';
+import { paymentService } from '../../api';
 import { Badge, Button, DataTable, Modal } from '../../components/ui';
+import { useToast } from '../../context';
 import { usePersistedState } from '../../hooks';
 import { exportToExcel, formatCurrency, formatDateShort, formatLiters, getSettlementCycleWindow } from '../../utils';
 
@@ -219,7 +222,9 @@ export function MilkIncomeAndPnLView({ filteredLedger, periodLabel }) {
 }
 
 export function StaffSalaryCollectionView({ staffPayroll, onPaySalary, onGeneratePayroll, canEdit }) {
+  const toast = useToast();
   const currentMonthRange = useMemo(() => getSettlementCycleWindow(new Date(), '30_DAY'), []);
+  const [sendingPayrollId, setSendingPayrollId] = useState(null);
   const defaultMonthStr = currentMonthRange.startDate.slice(0, 7);
 
   // Persisted Staff Name + Monthly Salary Date Range (e.g. Dec 1 to Dec 31)
@@ -337,28 +342,50 @@ export function StaffSalaryCollectionView({ staffPayroll, onPaySalary, onGenerat
     },
     {
       key: 'action',
-      header: 'Payout',
+      header: 'Payout & Mail',
       align: 'right',
-      render: (r) =>
-        r.status === 'Paid' ? (
-          <span className="text-[11px] text-[var(--text-muted)]">{r.paymentMode || 'Paid'}</span>
-        ) : canEdit ? (
-          <Button
-            size="sm"
-            onClick={(e) => {
-              e.stopPropagation();
-              setPayMode('Bank / UPI');
-              setCustomLoanDeduct(Number(r.loanDeduction || 0));
-              setCustomAdvDeduct(Number(r.advanceDeduction || 0));
-              setPayingRow(r);
-            }}
-          >
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            Pay Salary
-          </Button>
-        ) : (
-          <span className="text-xs text-[var(--text-muted)]">—</span>
-        ),
+      render: (r) => (
+        <div className="flex items-center justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+          {r.status === 'Paid' ? (
+            <span className="text-[11px] text-[var(--text-muted)]">{r.paymentMode || 'Paid'}</span>
+          ) : canEdit ? (
+            <Button
+              size="sm"
+              onClick={() => {
+                setPayMode('Bank / UPI');
+                setCustomLoanDeduct(Number(r.loanDeduction || 0));
+                setCustomAdvDeduct(Number(r.advanceDeduction || 0));
+                setPayingRow(r);
+              }}
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Pay Salary
+            </Button>
+          ) : (
+            <span className="text-xs text-[var(--text-muted)]">—</span>
+          )}
+          {canEdit && r.staffEmail && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={sendingPayrollId === r.id}
+              onClick={async () => {
+                setSendingPayrollId(r.id);
+                try {
+                  const res = await paymentService.sendStaffPayslipMail(r.id);
+                  toast.success(`Payslip ${res.slipId} sent to ${res.to}`);
+                } finally {
+                  setSendingPayrollId(null);
+                }
+              }}
+              title={`Send salary payslip to ${r.staffEmail}`}
+            >
+              <Mail className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+              Mail
+            </Button>
+          )}
+        </div>
+      ),
     },
   ];
 

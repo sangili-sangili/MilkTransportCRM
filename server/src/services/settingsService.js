@@ -9,12 +9,42 @@ const { toNumber } = require('../utils/formatters');
 const { generateCode } = require('../utils/lookup');
 const { recordAudit } = require('./auditService');
 
+const env = require('../config/env');
+
 function mapCycleToFrontend(cycle) {
   return cycle === 'THIRTY_DAY' ? '30_DAY' : '15_DAY';
 }
 
 function mapCycleToDb(cycle) {
   return cycle === '30_DAY' || cycle === 'THIRTY_DAY' ? 'THIRTY_DAY' : 'FIFTEEN_DAY';
+}
+
+function redactSettingsForAudit(data) {
+  if (!data || typeof data !== 'object') return data;
+  const copy = JSON.parse(JSON.stringify(data));
+  if (copy.cycleRules) {
+    if (copy.cycleRules.companyLogo) {
+      copy.cycleRules.companyLogo = `[LOGO:${copy.cycleRules.companyLogo.length}chars]`;
+    }
+    if (copy.cycleRules.smtpPass) {
+      copy.cycleRules.smtpPass = '[REDACTED]';
+    }
+  }
+  return copy;
+}
+
+async function getBranding() {
+  const [settings] = await SystemSettings.findOrCreate({
+    where: { id: 1 },
+    defaults: { id: 1 },
+  });
+  return {
+    companyName: settings.companyName || 'MilkTransportCRM',
+    companyAddress: settings.companyAddress || '',
+    companyLogo: settings.companyLogo || '',
+    companyPhone: settings.companyPhone || '',
+    companyEmail: settings.companyEmail || '',
+  };
 }
 
 async function getSettings() {
@@ -53,7 +83,10 @@ async function getSettings() {
     })),
     cycleRules: {
       companyName: settings.companyName,
-      companyAddress: settings.companyAddress,
+      companyAddress: settings.companyAddress || '',
+      companyLogo: settings.companyLogo || '',
+      companyPhone: settings.companyPhone || '',
+      companyEmail: settings.companyEmail || '',
       defaultCycle: mapCycleToFrontend(settings.defaultCycle),
       firstCycleEndDay: settings.firstCycleEndDay,
       payoutGraceDays: settings.payoutGraceDays,
@@ -63,6 +96,16 @@ async function getSettings() {
       shrinkageAlertThresholdPercent: toNumber(settings.shrinkageAlertThresholdPercent),
       clientInhouseRatePerLiter: toNumber(settings.clientInhouseRatePerLiter, 42.5),
       retailInhouseRatePerLiter: toNumber(settings.retailInhouseRatePerLiter, 54.0),
+      smtpHost: settings.smtpHost || env.smtp.host || '',
+      smtpPort: settings.smtpPort || env.smtp.port || 587,
+      smtpUser: settings.smtpUser || env.smtp.user || '',
+      smtpFromEmail: settings.smtpFromEmail || env.smtp.from || '',
+      smtpPassSet: Boolean(settings.smtpPass || env.smtp.pass),
+      smtpConfigured: Boolean(
+        (settings.smtpHost || env.smtp.host) &&
+          (settings.smtpUser || env.smtp.user) &&
+          (settings.smtpPass || env.smtp.pass)
+      ),
     },
     thirdPartyCowFoodDealers: dealers.map((d) => ({
       id: d.dealerCode,
@@ -190,7 +233,14 @@ async function saveSettings(payload, editedByUserId) {
     await settings.update(
       {
         companyName: rules.companyName ?? settings.companyName,
-        companyAddress: rules.companyAddress ?? settings.companyAddress,
+        companyAddress:
+          rules.companyAddress !== undefined ? rules.companyAddress || null : settings.companyAddress,
+        companyLogo:
+          rules.companyLogo !== undefined ? rules.companyLogo || null : settings.companyLogo,
+        companyPhone:
+          rules.companyPhone !== undefined ? rules.companyPhone || null : settings.companyPhone,
+        companyEmail:
+          rules.companyEmail !== undefined ? rules.companyEmail || null : settings.companyEmail,
         defaultCycle: rules.defaultCycle ? mapCycleToDb(rules.defaultCycle) : settings.defaultCycle,
         firstCycleEndDay: rules.firstCycleEndDay ?? settings.firstCycleEndDay,
         payoutGraceDays: rules.payoutGraceDays ?? settings.payoutGraceDays,
@@ -201,6 +251,15 @@ async function saveSettings(payload, editedByUserId) {
           rules.shrinkageAlertThresholdPercent ?? settings.shrinkageAlertThresholdPercent,
         clientInhouseRatePerLiter: rules.clientInhouseRatePerLiter ?? settings.clientInhouseRatePerLiter,
         retailInhouseRatePerLiter: rules.retailInhouseRatePerLiter ?? settings.retailInhouseRatePerLiter,
+        smtpHost: rules.smtpHost !== undefined ? rules.smtpHost || null : settings.smtpHost,
+        smtpPort: rules.smtpPort !== undefined ? Number(rules.smtpPort || 587) : settings.smtpPort,
+        smtpUser: rules.smtpUser !== undefined ? rules.smtpUser || null : settings.smtpUser,
+        smtpPass:
+          rules.smtpPass && String(rules.smtpPass).trim()
+            ? String(rules.smtpPass).trim()
+            : settings.smtpPass,
+        smtpFromEmail:
+          rules.smtpFromEmail !== undefined ? rules.smtpFromEmail || null : settings.smtpFromEmail,
       },
       { transaction }
     );
@@ -231,8 +290,8 @@ async function saveSettings(payload, editedByUserId) {
       entityId: '1',
       action: 'UPDATE',
       editedByUserId,
-      oldValue: previous,
-      newValue: payload,
+      oldValue: redactSettingsForAudit(previous),
+      newValue: redactSettingsForAudit(payload),
       transaction,
     });
   });
@@ -240,4 +299,4 @@ async function saveSettings(payload, editedByUserId) {
   return getSettings();
 }
 
-module.exports = { getSettings, saveSettings, mapCycleToFrontend, mapCycleToDb };
+module.exports = { getBranding, getSettings, saveSettings, mapCycleToFrontend, mapCycleToDb };

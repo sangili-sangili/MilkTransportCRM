@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Check, History, IndianRupee, MapPin, Plus, Save, Store, Trash2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Building2, Check, History, ImagePlus, IndianRupee, Mail, MapPin, Plus, Save, Send, Store, Trash2, X } from 'lucide-react';
 import { auditService, routeService, settingsService } from '../../api';
 import { Badge, Button, Modal } from '../../components/ui';
 import { useToast } from '../../context';
@@ -25,6 +25,12 @@ export function SettingsPage() {
   const [newRouteForm, setNewRouteForm] = useState({ name: '', vehicleNo: '' });
   const [auditLogs, setAuditLogs] = useState([]);
 
+  // Branding Logo Upload & SMTP Test Mail
+  const logoInputRef = useRef(null);
+  const [smtpPassInput, setSmtpPassInput] = useState('');
+  const [testMailTo, setTestMailTo] = useState('');
+  const [sendingTestMail, setSendingTestMail] = useState(false);
+
   useEffect(() => {
     settingsService.getSettings().then(setSettings);
     routeService.list().then((r) => setRoutesList(r || [])).catch(() => {});
@@ -44,20 +50,94 @@ export function SettingsPage() {
     }));
   };
 
+  const buildSavePayload = (sourceSettings = settings) => {
+    const payload = JSON.parse(JSON.stringify(sourceSettings));
+    if (payload.cycleRules) {
+      delete payload.cycleRules.smtpPassSet;
+      delete payload.cycleRules.smtpConfigured;
+      if (smtpPassInput.trim()) {
+        payload.cycleRules.smtpPass = smtpPassInput.trim();
+      } else {
+        delete payload.cycleRules.smtpPass;
+      }
+    }
+    return payload;
+  };
+
   const persistImmediately = async (nextSettings) => {
-    const savedSettings = await settingsService.saveSettings(nextSettings);
+    const savedSettings = await settingsService.saveSettings(buildSavePayload(nextSettings));
     setSettings(savedSettings || nextSettings);
+    setSmtpPassInput('');
     setSaved(true);
     toast.success('Settings updated.');
     setTimeout(() => setSaved(false), 2000);
   };
 
   const handleSave = async () => {
-    const savedSettings = await settingsService.saveSettings(settings);
+    const savedSettings = await settingsService.saveSettings(buildSavePayload(settings));
     if (savedSettings) setSettings(savedSettings);
+    setSmtpPassInput('');
     setSaved(true);
     toast.success('System settings saved to MySQL.');
     setTimeout(() => setSaved(false), 2500);
+  };
+
+  const handleLogoUpload = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      toast.error('Please select a PNG, JPG, WebP, or SVG image file.');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      toast.error('Logo image must be smaller than 2 MB.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      if (file.type === 'image/svg+xml') {
+        updateCycleRule('companyLogo', result);
+        return;
+      }
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 320;
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        const compressed = canvas.toDataURL('image/png', 0.9);
+        updateCycleRule('companyLogo', compressed);
+        toast.success('Logo loaded. Click "Save Configuration" to apply across payslips & sidebar.');
+      };
+      img.onerror = () => toast.error('Could not process the selected image.');
+      img.src = result;
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleSendTestEmail = async () => {
+    const target = testMailTo.trim() || settings.cycleRules.companyEmail || settings.cycleRules.smtpUser;
+    if (!target) {
+      toast.error('Enter a recipient email address to send a test mail.');
+      return;
+    }
+    setSendingTestMail(true);
+    try {
+      await settingsService.saveSettings(buildSavePayload(settings));
+      setSmtpPassInput('');
+      const res = await settingsService.sendTestMail(target);
+      toast.success(`Test email delivered to ${res.sentTo}!`);
+    } finally {
+      setSendingTestMail(false);
+    }
   };
 
   const handleAddDealer = async (e) => {
@@ -129,6 +209,253 @@ export function SettingsPage() {
           </Button>
         )}
       </div>
+
+      {/* Company Branding & Payslip Header */}
+      <section className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-5 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-[#e6f4ec] dark:bg-[#1e3d2f] text-[#2D6A4F] dark:text-[#52B788] flex items-center justify-center">
+              <Building2 className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-[var(--text-primary)]">
+                Company Branding, Logo &amp; Payslip Header
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Displayed on all Client &amp; Staff Payslips, printed PDFs, outgoing emails, and the navigation sidebar.
+              </p>
+            </div>
+          </div>
+          {canEdit && (
+            <Button size="sm" onClick={handleSave}>
+              {saved ? <Check className="w-3.5 h-3.5" /> : <Save className="w-3.5 h-3.5" />}
+              Save Company Branding
+            </Button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
+          {/* Logo Preview & Uploader */}
+          <div className="p-4 rounded-2xl bg-[var(--bg-surface-muted)]/55 border border-[var(--border-subtle)] flex flex-col items-center text-center gap-3">
+            <div className="w-24 h-24 rounded-2xl bg-white dark:bg-[#142a21] border border-[var(--border-subtle)] flex items-center justify-center overflow-hidden p-2 shadow-2xs">
+              {settings.cycleRules.companyLogo ? (
+                <img
+                  src={settings.cycleRules.companyLogo}
+                  alt={settings.cycleRules.companyName || 'Company Logo'}
+                  className="w-full h-full object-contain"
+                />
+              ) : (
+                <div className="text-center">
+                  <div className="w-10 h-10 mx-auto rounded-xl bg-[#184332] text-white font-extrabold text-lg flex items-center justify-center">
+                    {(settings.cycleRules.companyName || 'M')[0].toUpperCase()}
+                  </div>
+                  <div className="text-[10px] text-[var(--text-muted)] mt-1">Default Emblem</div>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="text-xs font-bold text-[var(--text-primary)]">
+                {settings.cycleRules.companyName || 'MilkTransportCRM'}
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)]">PNG, JPG, WebP or SVG (max 2MB)</div>
+            </div>
+
+            {canEdit && (
+              <div className="flex items-center gap-2">
+                <input
+                  ref={logoInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                  onChange={handleLogoUpload}
+                  className="hidden"
+                />
+                <Button size="sm" variant="secondary" onClick={() => logoInputRef.current?.click()}>
+                  <ImagePlus className="w-3.5 h-3.5" />
+                  {settings.cycleRules.companyLogo ? 'Change Logo' : 'Upload Logo'}
+                </Button>
+                {settings.cycleRules.companyLogo && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => updateCycleRule('companyLogo', '')}
+                    title="Remove custom logo"
+                  >
+                    <X className="w-3.5 h-3.5 text-rose-600" />
+                    Remove
+                  </Button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Company Text Fields */}
+          <div className="lg:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                Company / Dairy Name *
+              </label>
+              <input
+                type="text"
+                maxLength={150}
+                disabled={!canEdit}
+                value={settings.cycleRules.companyName || ''}
+                onChange={(e) => updateCycleRule('companyName', e.target.value)}
+                placeholder="e.g. Kongu Green Dairy & Milk Transport Pvt. Ltd."
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] font-semibold"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                Company Contact Phone
+              </label>
+              <input
+                type="text"
+                maxLength={30}
+                disabled={!canEdit}
+                value={settings.cycleRules.companyPhone || ''}
+                onChange={(e) => updateCycleRule('companyPhone', e.target.value)}
+                placeholder="e.g. +91 98422 10203"
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                Company Official Email
+              </label>
+              <input
+                type="email"
+                maxLength={150}
+                disabled={!canEdit}
+                value={settings.cycleRules.companyEmail || ''}
+                onChange={(e) => updateCycleRule('companyEmail', e.target.value)}
+                placeholder="e.g. accounts@milktransport.in"
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)]"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                Registered Dairy / Office Address (Shown on Payslip)
+              </label>
+              <textarea
+                rows={2}
+                maxLength={500}
+                disabled={!canEdit}
+                value={settings.cycleRules.companyAddress || ''}
+                onChange={(e) => updateCycleRule('companyAddress', e.target.value)}
+                placeholder="e.g. 42, Pollachi Main Road, Coimbatore - 641021, Tamil Nadu"
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] resize-none"
+              />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Email / SMTP Payslip Mail Configuration */}
+      <section className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-5 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-xl bg-sky-100/80 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 flex items-center justify-center">
+              <Mail className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-[var(--text-primary)]">
+                Payslip Email Delivery (SMTP Configuration)
+              </h2>
+              <p className="text-xs text-[var(--text-secondary)]">
+                Configure outgoing SMTP credentials (Gmail App Password, Zoho, AWS SES, or custom SMTP) to email Staff &amp; Client payslips.
+              </p>
+            </div>
+          </div>
+          <Badge tone={settings.cycleRules.smtpConfigured ? 'success' : 'warning'}>
+            {settings.cycleRules.smtpConfigured ? 'SMTP Configured' : 'SMTP Not Configured'}
+          </Badge>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-sm">
+          <div>
+            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">SMTP Host</label>
+            <input
+              type="text"
+              disabled={!canEdit}
+              value={settings.cycleRules.smtpHost || ''}
+              onChange={(e) => updateCycleRule('smtpHost', e.target.value)}
+              placeholder="smtp.gmail.com"
+              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">Port</label>
+            <input
+              type="number"
+              disabled={!canEdit}
+              value={settings.cycleRules.smtpPort ?? 587}
+              onChange={(e) => updateCycleRule('smtpPort', Number(e.target.value || 587))}
+              placeholder="587"
+              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">SMTP Username</label>
+            <input
+              type="text"
+              disabled={!canEdit}
+              value={settings.cycleRules.smtpUser || ''}
+              onChange={(e) => updateCycleRule('smtpUser', e.target.value)}
+              placeholder="yourname@gmail.com"
+              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+              SMTP Password / App Key
+            </label>
+            <input
+              type="password"
+              disabled={!canEdit}
+              value={smtpPassInput}
+              onChange={(e) => setSmtpPassInput(e.target.value)}
+              placeholder={settings.cycleRules.smtpPassSet ? '•••••••• (Saved — leave blank to keep)' : 'App Password'}
+              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">From Email</label>
+            <input
+              type="email"
+              disabled={!canEdit}
+              value={settings.cycleRules.smtpFromEmail || ''}
+              onChange={(e) => updateCycleRule('smtpFromEmail', e.target.value)}
+              placeholder="payroll@company.in"
+              className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)]"
+            />
+          </div>
+        </div>
+
+        {canEdit && (
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border-subtle)]">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="email"
+                value={testMailTo}
+                onChange={(e) => setTestMailTo(e.target.value)}
+                placeholder="Test recipient email..."
+                className="px-3 py-1.5 rounded-xl bg-[var(--bg-surface-muted)] border border-[var(--border-subtle)] text-xs w-60"
+              />
+              <Button size="sm" variant="secondary" onClick={handleSendTestEmail} loading={sendingTestMail}>
+                <Send className="w-3.5 h-3.5" />
+                Save &amp; Send Test Mail
+              </Button>
+            </div>
+            <span className="text-[11px] text-[var(--text-muted)]">
+              Tip: Port 465 uses SSL/TLS; Port 587 uses STARTTLS.
+            </span>
+          </div>
+        )}
+      </section>
 
       {/* Standard Milk Rates (Client & Retail) */}
       <section className="bg-[var(--bg-surface)] border border-[var(--border-subtle)] rounded-2xl p-5 shadow-xs space-y-4">

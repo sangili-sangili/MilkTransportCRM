@@ -15,7 +15,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { enquiryService } from '../../api';
+import { enquiryService, settingsService } from '../../api';
 import { useAuth } from '../../context';
 import { usePermission } from '../../hooks';
 
@@ -72,6 +72,36 @@ export function Sidebar({ mobileOpen, onCloseMobile }) {
   const { user, isAuthenticated } = useAuth();
   const location = useLocation();
   const [pendingEnquiriesCount, setPendingEnquiriesCount] = useState(0);
+  const [branding, setBranding] = useState({ companyName: 'MilkTransportCRM', companyLogo: '' });
+
+  useEffect(() => {
+    let active = true;
+    const loadBranding = () => {
+      settingsService
+        .getBranding()
+        .then((b) => {
+          if (active && b) setBranding(b);
+        })
+        .catch(() => {});
+    };
+    loadBranding();
+    const onSettingsUpdated = (e) => {
+      const rules = e?.detail?.cycleRules;
+      if (rules) {
+        setBranding({
+          companyName: rules.companyName || 'MilkTransportCRM',
+          companyLogo: rules.companyLogo || '',
+        });
+      } else {
+        loadBranding();
+      }
+    };
+    window.addEventListener('mtcrm:settings-updated', onSettingsUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('mtcrm:settings-updated', onSettingsUpdated);
+    };
+  }, []);
 
   useEffect(() => {
     if (!isAuthenticated || !can('enquiries', 'view')) {
@@ -128,18 +158,26 @@ export function Sidebar({ mobileOpen, onCloseMobile }) {
         {/* Top Brand */}
         <div className="shrink-0 flex items-center justify-between px-4 py-3.5 border-b border-white/10">
           <Link to="/dashboard" onClick={onCloseMobile} className="flex items-center gap-2.5 min-w-0">
-            <svg viewBox="0 0 36 36" fill="none" className="w-8 h-8 shrink-0" aria-hidden="true">
-              <path
-                d="M17.5 6C10.5 7 5.5 13 5.5 20.5C5.5 24.5 7.5 27.5 11 29C11 22 14 15.5 19.5 11.5C17 16 16.5 21.5 18.5 28.5C24.5 27 29.5 21.5 29.5 14.5C29.5 9.5 24.5 5 17.5 6Z"
-                fill="#52B788"
+            {branding.companyLogo ? (
+              <img
+                src={branding.companyLogo}
+                alt={branding.companyName || 'Company Logo'}
+                className="w-8 h-8 rounded-lg object-contain bg-white p-0.5 shrink-0"
               />
-              <path
-                d="M23 19.5C23 19.5 19 24.2 19 27C19 29.2 20.8 31 23 31C25.2 31 27 29.2 27 27C27 24.2 23 19.5 23 19.5Z"
-                fill="#FBF8F1"
-              />
-            </svg>
+            ) : (
+              <svg viewBox="0 0 36 36" fill="none" className="w-8 h-8 shrink-0" aria-hidden="true">
+                <path
+                  d="M17.5 6C10.5 7 5.5 13 5.5 20.5C5.5 24.5 7.5 27.5 11 29C11 22 14 15.5 19.5 11.5C17 16 16.5 21.5 18.5 28.5C24.5 27 29.5 21.5 29.5 14.5C29.5 9.5 24.5 5 17.5 6Z"
+                  fill="#52B788"
+                />
+                <path
+                  d="M23 19.5C23 19.5 19 24.2 19 27C19 29.2 20.8 31 23 31C25.2 31 27 29.2 27 27C27 24.2 23 19.5 23 19.5Z"
+                  fill="#FBF8F1"
+                />
+              </svg>
+            )}
             <span className="font-bold text-[15px] tracking-tight text-white truncate">
-              MilkTransportCRM
+              {branding.companyName || 'MilkTransportCRM'}
             </span>
           </Link>
           <button
